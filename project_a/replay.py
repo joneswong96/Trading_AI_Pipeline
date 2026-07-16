@@ -16,6 +16,10 @@ from contracts import (
     THESIS_SCHEMA_V1,
     ContractError,
     canonical_json,
+    canonical_json_bytes,
+    canonicalize_wire_event_v1,
+    read_project_a_event,
+    semantic_evidence_projection,
     validate_contract,
 )
 
@@ -134,6 +138,85 @@ def replay_accepted_pipeline() -> dict:
     }
 
 
+def replay_event_v1_reader_foundation() -> dict:
+    """Exercise V1 readers and dedupe using recorded data; enable no writer."""
+    vectors = _load_json("event_v1_known_vectors.json")
+    migration = _load_json("event_v1_migration_cases.json")
+    if migration.get("writer_enablement") != "DISABLED":
+        raise ReplayFailure("Event V1 writer must remain disabled")
+
+    baseline_wire = vectors["documents"]["rejection_ready"]
+    baseline = canonicalize_wire_event_v1(
+        baseline_wire,
+        raw_bytes=canonical_json_bytes(baseline_wire),
+        receipt_id="rcpt_replay_20260716_1001",
+        received_at="2026-07-16T01:01:01.250Z",
+        transport_identity="offline_replay_request_1001",
+        canonicalized_at="2026-07-16T01:01:01.300Z",
+        replay_clock="2026-07-16T02:00:00Z",
+    )
+    exact = canonicalize_wire_event_v1(
+        baseline_wire,
+        raw_bytes=canonical_json_bytes(baseline_wire),
+        receipt_id="rcpt_replay_20260716_1002",
+        received_at="2026-07-16T01:01:02Z",
+        transport_identity="offline_replay_request_1001",
+        canonicalized_at="2026-07-16T01:01:02.100Z",
+        replay_clock="2026-07-16T02:00:00Z",
+        known_receipt_keys={("offline_replay_request_1001", baseline["canonical_content_hash"])},
+    )
+    noisy_wire = vectors["documents"]["rejection_metadata_changed"]
+    noisy = canonicalize_wire_event_v1(
+        noisy_wire,
+        raw_bytes=canonical_json_bytes(noisy_wire),
+        receipt_id="rcpt_replay_20260716_1003",
+        received_at="2026-07-16T01:01:02.250Z",
+        transport_identity="offline_replay_request_1003",
+        canonicalized_at="2026-07-16T01:01:02.300Z",
+        replay_clock="2026-07-16T02:00:00Z",
+        known_semantic_hashes={baseline["semantic_evidence_hash"]},
+    )
+    new_wire = vectors["documents"]["rejection_new_reaction"]
+    new_evidence = canonicalize_wire_event_v1(
+        new_wire,
+        raw_bytes=canonical_json_bytes(new_wire),
+        receipt_id="rcpt_replay_20260716_1004",
+        received_at="2026-07-16T01:02:01.250Z",
+        transport_identity="offline_replay_request_1004",
+        canonicalized_at="2026-07-16T01:02:01.300Z",
+        replay_clock="2026-07-16T02:00:00Z",
+        known_semantic_hashes={baseline["semantic_evidence_hash"]},
+    )
+    legacy = _load_json("event_cases.json")["accepted_alert"]["payload"]
+    legacy_result = read_project_a_event(legacy)
+    checks = [
+        baseline["validation"]["status"] == "ACCEPTED",
+        exact["dedupe"]["exact_receipt_duplicate"] is True,
+        noisy["dedupe"]["semantic_evidence_duplicate"] is True,
+        baseline["semantic_evidence_hash"] == noisy["semantic_evidence_hash"],
+        semantic_evidence_projection(baseline_wire) == semantic_evidence_projection(noisy_wire),
+        new_evidence["validation"]["status"] == "ACCEPTED",
+        new_evidence["semantic_evidence_hash"] != baseline["semantic_evidence_hash"],
+        legacy_result["trusted_received_at"] is None,
+        legacy_result["legacy_declared_received_at"] == legacy["received_at"],
+    ]
+    if not all(checks):
+        raise ReplayFailure("Event V1 reader foundation invariant failed")
+    return {
+        "status": "PASS",
+        "writer_enablement": "DISABLED",
+        "wire_reader": "PROJECT_A_WIRE_EVENT_V1",
+        "canonical_reader": "PROJECT_A_CANONICAL_EVENT_V1",
+        "legacy_reader": EVENT_SCHEMA_V0_2,
+        "canonical_content_hash": baseline["canonical_content_hash"],
+        "semantic_evidence_hash": baseline["semantic_evidence_hash"],
+        "exact_duplicate": exact["validation"]["status"],
+        "metadata_only_duplicate": noisy["validation"]["status"],
+        "new_evidence": new_evidence["validation"]["status"],
+        "legacy_receipt_provenance": legacy_result["receipt_provenance"],
+    }
+
+
 def run_all() -> dict:
     cases = replay_event_cases()
     return {
@@ -142,6 +225,7 @@ def run_all() -> dict:
         "environment": "MT5_DEMO",
         "live_execution": False,
         "event_cases": cases,
+        "event_v1_reader_foundation": replay_event_v1_reader_foundation(),
         "accepted_pipeline": replay_accepted_pipeline(),
     }
 

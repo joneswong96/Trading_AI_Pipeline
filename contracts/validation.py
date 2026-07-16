@@ -8,12 +8,17 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any
 
+from referencing import Registry, Resource
+
 from jsonschema import Draft202012Validator, FormatChecker
 
 from .registry import (
     AI_VERDICT_SCHEMA_V1,
     ANALYSIS_REQUEST_SCHEMA_V1,
     EVENT_SCHEMA_V0_2,
+    PROJECT_A_CANONICAL_EVENT_V1,
+    PROJECT_A_WIRE_EVENT_V1,
+    SCHEMA_FILES,
     THESIS_SCHEMA_V1,
     schema_path,
 )
@@ -37,10 +42,29 @@ def _schema(contract: str) -> dict:
     return json.loads(schema_path(contract).read_text(encoding="utf-8"))
 
 
-def canonical_json(document: dict) -> str:
-    """UTF-8-safe RFC-8259 JSON with sorted keys and no insignificant space."""
+def canonical_json(document: Any) -> str:
+    """Deterministic JSON: sorted keys, compact separators, UTF-8 text, finite numbers.
+
+    Integers use base-10 JSON integers. Floats use Python's shortest round-trip
+    JSON representation. Booleans and null use the lowercase JSON literals.
+    Arrays retain order; object keys, including extension bags, are sorted.
+    """
     return json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
                       allow_nan=False)
+
+
+def canonical_json_bytes(document: Any) -> bytes:
+    """Return the one canonical JSON representation encoded as exact UTF-8 bytes."""
+    return canonical_json(document).encode("utf-8")
+
+
+@lru_cache(maxsize=1)
+def _schema_registry() -> Registry:
+    resources = []
+    for path in SCHEMA_FILES.values():
+        schema = json.loads(path.read_text(encoding="utf-8"))
+        resources.append((schema["$id"], Resource.from_contents(schema)))
+    return Registry().with_resources(resources)
 
 
 def validate_contract(contract: str, document: dict) -> dict:
@@ -48,14 +72,18 @@ def validate_contract(contract: str, document: dict) -> dict:
     if not isinstance(document, dict):
         raise ContractError("document_type", "document must be a JSON object")
     try:
-        encoded = canonical_json(document).encode("utf-8")
+        encoded = canonical_json_bytes(document)
     except (TypeError, ValueError) as exc:
         raise ContractError("serialization", str(exc)) from exc
     if len(encoded) > MAX_DOCUMENT_BYTES:
         raise ContractError("document_too_large", f"maximum is {MAX_DOCUMENT_BYTES} bytes")
 
     errors = sorted(
-        Draft202012Validator(_schema(contract), format_checker=FormatChecker()).iter_errors(document),
+        Draft202012Validator(
+            _schema(contract),
+            format_checker=FormatChecker(),
+            registry=_schema_registry(),
+        ).iter_errors(document),
         key=lambda e: (list(e.absolute_path), e.validator or ""),
     )
     if errors:
@@ -66,6 +94,10 @@ def validate_contract(contract: str, document: dict) -> dict:
     _reject_sensitive_values(document)
     if contract == EVENT_SCHEMA_V0_2:
         _validate_event(document)
+    elif contract in {PROJECT_A_WIRE_EVENT_V1, PROJECT_A_CANONICAL_EVENT_V1}:
+        # Family-specific semantic validation lives in contracts.event_v1 to
+        # keep the frozen Event 0.2 path unchanged and independently callable.
+        pass
     elif contract == ANALYSIS_REQUEST_SCHEMA_V1:
         _validate_request(document)
     elif contract == AI_VERDICT_SCHEMA_V1:

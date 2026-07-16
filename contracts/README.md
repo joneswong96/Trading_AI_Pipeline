@@ -1,11 +1,14 @@
 # Project A frozen contracts
 
-Status: **FROZEN on `project-a/integration-v1`**. Changes require the process in
-`CHANGE_REQUEST.md`.
+Status: existing Event 0.2 and pipeline contracts are **FROZEN on
+`project-a/integration-v1`**. Event V1 entries below are a reader-only foundation;
+their writers are disabled. Changes require the process in `CHANGE_REQUEST.md`.
 
 | Contract | Wire version | Schema file | Producer | Consumers |
 |---|---:|---|---|---|
 | `EVENT_SCHEMA_V0_2` | `0.2` | `schemas/event_schema_v0_2.json` | Sessions 1–2 | Sessions 2–3, replay |
+| `PROJECT_A_WIRE_EVENT_V1` | `1.0` | `schemas/project_a_wire_event_v1.json` | **Writer disabled** | Session 0 dual reader only |
+| `PROJECT_A_CANONICAL_EVENT_V1` | `1.0` | `schemas/project_a_canonical_event_v1.json` | **Writer disabled** | Session 0 dual reader/replay only |
 | `ANALYSIS_REQUEST_SCHEMA_V1` | `1.0` | `schemas/analysis_request_schema_v1.json` | Session 3 | Session 4, replay |
 | `AI_VERDICT_SCHEMA_V1` | `1.0` | `schemas/ai_verdict_schema_v1.json` | Session 4 | Session 5, replay |
 | `THESIS_SCHEMA_V1` | `1.0` | `schemas/thesis_schema_v1.json` | Session 5 compiler | Session 5 adapters, Session 0 acceptance |
@@ -34,6 +37,21 @@ Status: **FROZEN on `project-a/integration-v1`**. Changes require the process in
   pin `SHADOW`, `MT5_DEMO`, and `live_execution=false`.
 
 ## Contract-specific decisions
+
+### Wire and Canonical Event 1.0 reader foundation
+
+Wire Event 1.0 contains only producer-known evidence and never accepts trusted
+receipt, canonical identity/hash, validation, retry, dead-letter, or ingest audit
+fields. Canonical Event 1.0 binds an exact raw receipt to a validated Wire event
+and trusted Python-generated receipt, canonical identity/content hash, semantic
+evidence hash, validation, dedupe, execution profile, and audit fields. Both
+readers are registered; no V1 writer or runtime endpoint is enabled.
+
+`canonical_json` is the single deterministic serializer: UTF-8, sorted object
+keys (including extension bags), compact `,`/`:` separators, array order
+preserved, lowercase JSON booleans/null, no ASCII escaping, finite numbers only,
+and Python's base-10 integer/shortest round-trip float representation. Semantic
+hashing separately normalizes numbers to canonical decimal strings.
 
 ### Event 0.2
 

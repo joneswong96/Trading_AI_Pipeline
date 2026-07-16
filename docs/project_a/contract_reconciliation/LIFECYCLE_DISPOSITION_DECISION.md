@@ -28,7 +28,7 @@ For an unsupported V0.2 lifecycle event, Session 2 must:
 
 1. retain one immutable raw receipt and its actual receipt metadata;
 2. record structural validation separately from processing support;
-3. produce stable outcome `UNSUPPORTED_LIFECYCLE_V0_2` with no coercion;
+3. produce stable outcome `UNSUPPORTED_LIFECYCLE_V02` with no coercion;
 4. make no setup/thesis state mutation;
 5. create no actionable canonical event and no downstream outbox dispatch;
 6. retain audit/dead-letter visibility and acknowledge/reject transport according
