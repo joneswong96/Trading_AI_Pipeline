@@ -52,20 +52,25 @@ fields. `validate_*_shape` and `parse_wire_event_v1_bytes` produce only
 non-authoritative document wrappers. A canonical JSON document that passes its
 schema remains untrusted.
 
-`process_wire_event_v1_receipt` starts from exact bounded bytes, an internal
-ingress-issued receipt context, and one `DedupeAuthority` transaction. Its
-`ReceiptProcessingResultV1` is data only and never grants an action. Invalid
-lifecycle identity is retained as an auditable `REJECTED` receipt with no
-Canonical Event. Receipt record, exact reservation, semantic reservation,
-decision persistence, and eligibility are one commit boundary; failure or an
-unknown commit outcome returns a stable fail-closed result.
+`process_wire_event_v1_receipt` first completes a raw boundary over exact bounded
+bytes: hash, strict UTF-8/JSON parse, lifecycle identity checks, and Wire shape
+validation. Malformed or invalid input returns an auditable `REJECTED` result
+with no Canonical Event and without consulting canonical dedupe. Durable raw
+receipt retention is a separate trusted-ingress responsibility owned by the
+future Session 2 adapter; this foundation does not represent in-memory state as
+durable storage. Only valid Wire input enters a `DedupeAuthority` transaction,
+where receipt decision, exact reservation, semantic reservation, decision
+persistence, and eligibility share one commit boundary.
 
 `verify_and_authorize_canonical_event_v1` is required immediately at every
 state mutation, dispatch, audit acceptance, outbox creation, downstream handoff,
 or authority-relevant replay release. It recomputes every trusted field from the
 exact raw bytes, receipt context, current open committed transaction, and
 intended action. Its fresh `CanonicalVerificationResultV1` must be consumed once
-by that same transaction. Parsed, canonical, processing, and verification types
+by that same transaction. Authorization is atomic and once-only for each
+transaction generation/action pair; generation advance invalidates pending
+results and consumption checks the current generation. Parsed, canonical,
+processing, and verification types
 are data/result surfaces: class identity, `isinstance`, internal-looking fields,
 copy, pickle, subclassing, or a caller's `authority=true` never prove authority.
 The generic reader always returns V1 inputs as `SHAPE_VALID / authority=NONE`.

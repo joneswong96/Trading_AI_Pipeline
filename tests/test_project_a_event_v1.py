@@ -333,7 +333,9 @@ def test_invalid_lifecycle_receipts_are_auditable_without_canonical_event(case):
         setup_id=None,
         transaction_id=result.transaction_id,
     )
-    assert context.receipt_id in authority._receipts
+    # Raw retention belongs to trusted ingress; canonical dedupe is never
+    # entered for an invalid lifecycle receipt in this reader foundation.
+    assert context.receipt_id not in authority._receipts
 
 
 def test_valid_lifecycle_derives_setup_id_but_requires_current_mutation_authorization():
@@ -395,6 +397,58 @@ class _BadAuthority(DedupeAuthority):
     def begin_receipt_transaction(self, context):
         if self.failure: raise self.failure
         return None
+
+
+class _CountingDedupeAuthority(InMemoryDedupeAuthority):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.begin_calls = 0
+        self.exact_calls = 0
+        self.semantic_calls = 0
+
+    def begin_receipt_transaction(self, context):
+        self.begin_calls += 1
+        transaction = super().begin_receipt_transaction(context)
+        original_exact = transaction.reserve_exact
+        original_semantic = transaction.reserve_semantic
+
+        def reserve_exact(*args):
+            self.exact_calls += 1
+            return original_exact(*args)
+
+        def reserve_semantic(*args):
+            self.semantic_calls += 1
+            return original_semantic(*args)
+
+        transaction.reserve_exact = reserve_exact
+        transaction.reserve_semantic = reserve_semantic
+        return transaction
+
+
+@pytest.mark.parametrize(
+    "authority",
+    [
+        _CountingDedupeAuthority(),
+        _CountingDedupeAuthority(available=False),
+        _CountingDedupeAuthority(fail_at="begin"),
+    ],
+    ids=["available", "unavailable", "begin_failure"],
+)
+def test_malformed_parse_result_is_independent_of_dedupe(authority):
+    raw = b"{malformed json"
+    context = issue_context(raw, f"malformed_{id(authority)}")
+    result = process_wire_event_v1_receipt(raw, context, authority)
+    assert result.processing_status == "REJECTED"
+    assert result.reason_code == "WIRE_JSON_INVALID"
+    assert result.canonical_document is None
+    assert result.authority == "NONE"
+    assert result.state_mutation_allowed is False
+    assert result.dispatch_allowed is False
+    assert result.raw_content_hash == context.raw_content_hash
+    assert result.immutable_raw_reference == context.immutable_raw_reference
+    assert authority.begin_calls == 0
+    assert authority.exact_calls == 0
+    assert authority.semantic_calls == 0
 
 
 @pytest.mark.parametrize(
@@ -489,12 +543,133 @@ def test_concurrent_receipts_share_one_atomic_dedupe_boundary():
     assert sorted(statuses) == ["ACCEPTED", "DUPLICATE"]
 
 
-@pytest.mark.parametrize("action", ["STATE_MUTATION", "DISPATCH", "OUTBOX_CREATE", "AUDIT_ACCEPTANCE", "DOWNSTREAM_HANDOFF", "REPLAY_RELEASE"])
-def test_every_consumer_action_requires_fresh_point_of_use_verification(action):
+_POINT_OF_USE_ACTIONS = [
+    "STATE_MUTATION", "DISPATCH", "OUTBOX_CREATE", "AUDIT_ACCEPTANCE",
+    "DOWNSTREAM_HANDOFF", "REPLAY_RELEASE",
+]
+
+
+@pytest.mark.parametrize("action", _POINT_OF_USE_ACTIONS)
+def test_every_action_is_consumable_once_per_generation(action):
     name = "setup_invalidation" if action == "STATE_MUTATION" else "rejection_ready"
     result, context, _, raw, transaction = open_processed(document(name), f"action_{action.lower()}")
-    verification = FakeConsumer(action).act(result.canonical_document, raw, context, transaction)
-    assert verification.authorized
+    outcomes = []
+    for _ in range(2):
+        verification = verify_and_authorize_canonical_event_v1(
+            result.canonical_document, raw, context, transaction, action
+        )
+        if verification.authorized:
+            FakeConsumer(action).accept_result(verification, transaction)
+            outcomes.append("CONSUMED")
+        else:
+            outcomes.append(verification.reason_code)
+    assert outcomes == ["CONSUMED", event_v1.AUTHORIZATION_ALREADY_CONSUMED]
+    transaction.close()
+
+
+@pytest.mark.parametrize("action", _POINT_OF_USE_ACTIONS)
+def test_concurrent_fresh_verification_allows_one_consumption(action):
+    name = "setup_invalidation" if action == "STATE_MUTATION" else "rejection_ready"
+    result, context, _, raw, transaction = open_processed(document(name), f"concurrent_action_{action.lower()}")
+    barrier = threading.Barrier(2)
+    lock = threading.Lock()
+    outcomes = []
+
+    def worker():
+        barrier.wait()
+        verification = verify_and_authorize_canonical_event_v1(
+            result.canonical_document, raw, context, transaction, action
+        )
+        if verification.authorized:
+            try:
+                FakeConsumer(action).accept_result(verification, transaction)
+                outcome = "CONSUMED"
+            except ContractError as exc:
+                outcome = exc.code.upper()
+        else:
+            outcome = verification.reason_code
+        with lock:
+            outcomes.append(outcome)
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for thread in threads: thread.start()
+    for thread in threads: thread.join(timeout=5)
+    assert all(not thread.is_alive() for thread in threads)
+    assert outcomes.count("CONSUMED") == 1
+    assert set(outcomes) <= {
+        "CONSUMED", event_v1.AUTHORIZATION_ALREADY_ISSUED,
+        event_v1.AUTHORIZATION_ALREADY_CONSUMED,
+    }
+    transaction.close()
+
+
+def test_different_actions_remain_independent_within_one_generation():
+    result, context, _, raw, transaction = open_processed(document("rejection_ready"), "independent_actions")
+    actions = [
+        "DISPATCH", "OUTBOX_CREATE", "AUDIT_ACCEPTANCE",
+        "DOWNSTREAM_HANDOFF", "REPLAY_RELEASE",
+    ]
+    for action in actions:
+        verification = FakeConsumer(action).act(
+            result.canonical_document, raw, context, transaction
+        )
+        assert verification.authorized
+    transaction.close()
+
+
+def test_generation_advance_invalidates_pending_authorization():
+    result, context, _, raw, transaction = open_processed(document("setup_invalidation"), "generation_advance")
+    stale = verify_and_authorize_canonical_event_v1(
+        result.canonical_document, raw, context, transaction, "STATE_MUTATION"
+    )
+    assert stale.transaction_generation == 1
+    assert transaction.advance_generation() == 2
+    with pytest.raises(ContractError) as invalidated:
+        FakeConsumer("STATE_MUTATION").accept_result(stale, transaction)
+    assert invalidated.value.code == "authorization_invalidated"
+    current = FakeConsumer("STATE_MUTATION").act(
+        result.canonical_document, raw, context, transaction
+    )
+    assert current.transaction_generation == transaction.generation == 2
+    transaction.close()
+
+
+def test_generation_advance_and_consume_cannot_both_succeed():
+    result, context, _, raw, transaction = open_processed(document("setup_invalidation"), "generation_race")
+    pending = verify_and_authorize_canonical_event_v1(
+        result.canonical_document, raw, context, transaction, "STATE_MUTATION"
+    )
+    barrier = threading.Barrier(2)
+    lock = threading.Lock()
+    outcomes = []
+
+    def consume():
+        barrier.wait()
+        try:
+            FakeConsumer("STATE_MUTATION").accept_result(pending, transaction)
+            outcome = "CONSUMED"
+        except ContractError as exc:
+            outcome = exc.code
+        with lock: outcomes.append(outcome)
+
+    def advance():
+        barrier.wait()
+        try:
+            transaction.advance_generation()
+            outcome = "ADVANCED"
+        except ContractError as exc:
+            outcome = exc.code
+        with lock: outcomes.append(outcome)
+
+    threads = [threading.Thread(target=consume), threading.Thread(target=advance)]
+    for thread in threads: thread.start()
+    for thread in threads: thread.join(timeout=5)
+    assert all(not thread.is_alive() for thread in threads)
+    assert len({"CONSUMED", "ADVANCED"} & set(outcomes)) == 1
+    assert set(outcomes) <= {
+        "CONSUMED", "ADVANCED", "authorization_invalidated",
+        "authorization_already_consumed",
+    }
     transaction.close()
 
 

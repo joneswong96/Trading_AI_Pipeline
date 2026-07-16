@@ -52,7 +52,7 @@ No config selects a V1 writer. `config/project_a.yaml` remains pinned to
 | `ParsedWireEventV1` | Parsed and shape-valid Wire data | None |
 | `CanonicalEventV1Document` | Canonical schema-shaped data | None |
 | `ReceiptProcessingResultV1` | Auditable receipt outcome, optionally with Canonical data | None |
-| `CanonicalVerificationResultV1` | Fresh one-action result bound to exact bytes/context/open committed transaction | One-time consumption by that transaction only |
+| `CanonicalVerificationResultV1` | Fresh one-action result bound to exact bytes/context/open committed transaction and generation | One atomic consumption per generation/action |
 
 The replay-only issuer is isolated in `contracts._trusted_ingress` and is not a
 public export; a production issuer is absent. Same-process hostile Python is not
@@ -84,9 +84,12 @@ or contradictory setup identities yield `INVALID_CANONICAL_SETUP_IDENTITY`.
    `received_at` is never promoted and caller receipt dictionaries are rejected.
 3. `LEGACY_TRUSTED` has no enabled API. A future internal migration adapter must
    bind immutable stored bytes/hash, source identity, deterministic record, and audit.
-4. Wire receipt processing requires exact raw UTF-8 JSON bytes, an actual receipt
-   clock, and one atomic transaction covering receipt, both dedupe reservations,
-   decision persistence, and commit. Historical receipt time is never fabricated.
+4. Wire receipt processing hashes and strictly parses exact raw UTF-8 JSON bytes
+   before canonical dedupe. Parse/schema rejection remains independent of dedupe
+   availability and retains its ingress hash/reference. Durable malformed-receipt
+   retention remains a separate Session 2 ingress responsibility. Valid Wire data
+   then uses one atomic transaction covering receipt decision, both dedupe
+   reservations, eligibility, decision persistence, and commit.
 5. Replay may use an explicit replay clock, but it remains audit metadata and
    cannot become historical `received_at`.
 6. Migration fixtures are non-production, make no state change, and exercise

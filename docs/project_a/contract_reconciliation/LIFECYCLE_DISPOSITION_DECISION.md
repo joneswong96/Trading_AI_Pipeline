@@ -51,8 +51,9 @@ The reader foundation never permits a V1 lifecycle state mutation unless symbol,
 AOI, SNR identity, hypothesis, and setup origin produce a verified canonical
 `setup_id`. Missing identity yields `REJECTED / MISSING_CANONICAL_SETUP_IDENTITY`,
 `canonical_document=null`, `state_mutation_allowed=false`, and
-`dispatch_allowed=false`, while retaining the trusted raw receipt and processing
-audit. Caller-supplied, foreign, receipt-, retry-, machine-, random-, or
+`dispatch_allowed=false`, while retaining the trusted-ingress raw hash/reference
+and processing audit without entering canonical dedupe. Durable raw retention is
+Session 2 ingress ownership. Caller-supplied, foreign, receipt-, retry-, machine-, random-, or
 contradictory setup identities yield `INVALID_CANONICAL_SETUP_IDENTITY`. Receipt,
 transport, retry, machine, or random values never enter derived setup identity.
 Even a valid derived setup ID authorizes no mutation until fresh point-of-use

@@ -25,7 +25,7 @@ from ._trusted_ingress import _TrustedReceiptContextV1
 from .registry import EVENT_SCHEMA_V0_2, PROJECT_A_CANONICAL_EVENT_V1, PROJECT_A_WIRE_EVENT_V1
 from .validation import MAX_DOCUMENT_BYTES, ContractError, canonical_json_bytes, validate_contract
 
-VALIDATOR_VERSION = "project-a-event-v1/1.2"
+VALIDATOR_VERSION = "project-a-event-v1/1.3"
 PROJECTION_VERSION = "project-a-evidence/1.1"
 UNSUPPORTED_LIFECYCLE_V02 = "UNSUPPORTED_LIFECYCLE_V02"
 MISSING_CANONICAL_SETUP_IDENTITY = "MISSING_CANONICAL_SETUP_IDENTITY"
@@ -36,6 +36,10 @@ DEDUPE_AUTHORITY_INVALID_RESULT = "DEDUPE_AUTHORITY_INVALID_RESULT"
 DEDUPE_TRANSACTION_FAILED = "DEDUPE_TRANSACTION_FAILED"
 DEDUPE_TRANSACTION_PARTIAL_OR_UNKNOWN = "DEDUPE_TRANSACTION_PARTIAL_OR_UNKNOWN"
 TRUSTED_RECEIPT_CONTEXT_MISMATCH = "TRUSTED_RECEIPT_CONTEXT_MISMATCH"
+AUTHORIZATION_ALREADY_ISSUED = "AUTHORIZATION_ALREADY_ISSUED"
+AUTHORIZATION_ALREADY_CONSUMED = "AUTHORIZATION_ALREADY_CONSUMED"
+AUTHORIZATION_GENERATION_STALE = "AUTHORIZATION_GENERATION_STALE"
+AUTHORIZATION_INVALIDATED = "AUTHORIZATION_INVALIDATED"
 
 _UTC_V1 = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$")
 _LIFECYCLE_TYPES = {
@@ -244,6 +248,9 @@ class DedupeReceiptTransaction(ABC):
     @abstractmethod
     def consume_authorization(self, result: CanonicalVerificationResultV1, intended_action: str) -> None: ...
 
+    @abstractmethod
+    def advance_generation(self) -> int: ...
+
     def __enter__(self) -> "DedupeReceiptTransaction":
         return self
 
@@ -304,6 +311,7 @@ class _InMemoryReceiptTransaction(DedupeReceiptTransaction):
         self._lock_held = True
         self._context = context
         self._transaction_id = "dtx_" + hashlib.sha256(f"{context.receipt_id}:{number}".encode()).hexdigest()[:32]
+        self._authorization_lock = threading.RLock()
         self._generation = 1
         self._committed = False
         self._closed = False
@@ -323,12 +331,15 @@ class _InMemoryReceiptTransaction(DedupeReceiptTransaction):
         self._dispatch_allowed = False
         self._persisted = False
         self._authorizations: dict[str, tuple[tuple[Any, ...], CanonicalVerificationResultV1]] = {}
+        self._authorization_states: dict[tuple[int, str], str] = {}
         self._auth_counter = 0
 
     @property
     def transaction_id(self) -> str: return self._transaction_id
     @property
-    def generation(self) -> int: return self._generation
+    def generation(self) -> int:
+        with self._authorization_lock:
+            return self._generation
     @property
     def committed(self) -> bool: return self._committed
     @property
@@ -439,20 +450,22 @@ class _InMemoryReceiptTransaction(DedupeReceiptTransaction):
             self._release_lock()
 
     def rollback(self) -> None:
-        if self._closed:
-            raise ContractError("dedupe_transaction_closed", "transaction is closed")
-        if self._committed:
-            raise ContractError("dedupe_committed_no_rollback", "committed transaction cannot roll back")
-        self._rolled_back = True
-        self._authorizations.clear()
-        self._release_lock()
+        with self._authorization_lock:
+            if self._closed:
+                raise ContractError("dedupe_transaction_closed", "transaction is closed")
+            if self._committed:
+                raise ContractError("dedupe_committed_no_rollback", "committed transaction cannot roll back")
+            self._invalidate_pending_authorizations_locked()
+            self._rolled_back = True
+            self._release_lock()
 
     def close(self) -> None:
-        if self._closed:
-            raise ContractError("dedupe_transaction_closed", "transaction is already closed")
-        self._closed = True
-        self._authorizations.clear()
-        self._release_lock()
+        with self._authorization_lock:
+            if self._closed:
+                raise ContractError("dedupe_transaction_closed", "transaction is already closed")
+            self._invalidate_pending_authorizations_locked()
+            self._closed = True
+            self._release_lock()
 
     def assert_current_context(self, context: _TrustedReceiptContextV1) -> None:
         self._active()
@@ -460,20 +473,30 @@ class _InMemoryReceiptTransaction(DedupeReceiptTransaction):
             raise ContractError("dedupe_transaction_context_mismatch", "transaction is bound to another receipt context")
 
     def issue_authorization(self, *, action: str, canonical_content_hash: str, raw_content_hash: str) -> CanonicalVerificationResultV1:
-        self._active()
-        if not self._committed:
-            raise ContractError("dedupe_transaction_not_committed", "authorization requires commit")
-        self._auth_counter += 1
-        auth_id = "auth_" + hashlib.sha256(
-            f"{self._transaction_id}:{self._generation}:{self._auth_counter}:{action}:{canonical_content_hash}".encode()
-        ).hexdigest()[:40]
-        result = CanonicalVerificationResultV1(
-            True, action, "POINT_OF_USE_VERIFIED", self._context.receipt_id,
-            raw_content_hash, canonical_content_hash, self._transaction_id,
-            self._generation, auth_id, "CURRENT_TRANSACTION",
-        )
-        self._authorizations[auth_id] = (self._authorization_snapshot(result), result)
-        return result
+        with self._authorization_lock:
+            self._active()
+            if not self._committed:
+                raise ContractError("dedupe_transaction_not_committed", "authorization requires commit")
+            key = (self._generation, action)
+            state = self._authorization_states.get(key)
+            if state == "PENDING":
+                raise ContractError("authorization_already_issued", "one authorization is already pending for this generation/action")
+            if state == "CONSUMED":
+                raise ContractError("authorization_already_consumed", "this generation/action was already consumed")
+            if state == "INVALIDATED":
+                raise ContractError("authorization_invalidated", "this generation/action was invalidated")
+            self._auth_counter += 1
+            auth_id = "auth_" + hashlib.sha256(
+                f"{self._transaction_id}:{self._generation}:{self._auth_counter}:{action}:{canonical_content_hash}".encode()
+            ).hexdigest()[:40]
+            result = CanonicalVerificationResultV1(
+                True, action, "POINT_OF_USE_VERIFIED", self._context.receipt_id,
+                raw_content_hash, canonical_content_hash, self._transaction_id,
+                self._generation, auth_id, "CURRENT_TRANSACTION",
+            )
+            self._authorizations[auth_id] = (self._authorization_snapshot(result), result)
+            self._authorization_states[key] = "PENDING"
+            return result
 
     @staticmethod
     def _authorization_snapshot(result: CanonicalVerificationResultV1) -> tuple[Any, ...]:
@@ -486,21 +509,56 @@ class _InMemoryReceiptTransaction(DedupeReceiptTransaction):
         )
 
     def consume_authorization(self, result: CanonicalVerificationResultV1, intended_action: str) -> None:
-        self._active()
-        if not self._committed:
-            raise ContractError("dedupe_transaction_not_committed", "consumer requires committed transaction")
-        if not isinstance(result, CanonicalVerificationResultV1) or not result.authorized:
-            raise ContractError("point_of_use_authorization_required", "fresh authorized result is required")
-        registered = self._authorizations.get(result.authorization_id or "")
-        if (
-            registered is None
-            or registered[0] != self._authorization_snapshot(result)
-            or registered[1] is not result
-            or result.intended_action != intended_action
-            or result.transaction_id != self._transaction_id
-        ):
-            raise ContractError("point_of_use_authorization_stale", "authorization is stale, forged, or for another action")
-        del self._authorizations[result.authorization_id]
+        with self._authorization_lock:
+            self._active()
+            if not self._committed:
+                raise ContractError("dedupe_transaction_not_committed", "consumer requires committed transaction")
+            if not isinstance(result, CanonicalVerificationResultV1) or not result.authorized:
+                raise ContractError("point_of_use_authorization_required", "fresh authorized result is required")
+            result_generation = result.transaction_generation
+            key = (result_generation, intended_action)
+            state = self._authorization_states.get(key)
+            if result_generation != self._generation:
+                code = "authorization_invalidated" if state == "INVALIDATED" else "authorization_generation_stale"
+                raise ContractError(code, "authorization does not belong to the current transaction generation")
+            if state == "INVALIDATED":
+                raise ContractError("authorization_invalidated", "authorization was invalidated")
+            if state == "CONSUMED":
+                raise ContractError("authorization_already_consumed", "this generation/action was already consumed")
+            registered = self._authorizations.get(result.authorization_id or "")
+            if (
+                state != "PENDING"
+                or registered is None
+                or registered[0] != self._authorization_snapshot(result)
+                or registered[1] is not result
+                or result.intended_action != intended_action
+                or result.transaction_id != self._transaction_id
+            ):
+                raise ContractError("point_of_use_authorization_stale", "authorization is stale, forged, or for another action")
+            self._authorization_states[key] = "CONSUMED"
+            del self._authorizations[result.authorization_id]
+
+    def _invalidate_pending_authorizations_locked(self) -> None:
+        for key, state in tuple(self._authorization_states.items()):
+            if state == "PENDING":
+                self._authorization_states[key] = "INVALIDATED"
+        self._authorizations.clear()
+
+    def advance_generation(self) -> int:
+        """Atomically invalidate pending authority and advance an unused generation."""
+        with self._authorization_lock:
+            self._active()
+            if not self._committed:
+                raise ContractError("dedupe_transaction_not_committed", "generation advance requires commit")
+            current_states = {
+                state for (generation, _), state in self._authorization_states.items()
+                if generation == self._generation
+            }
+            if "CONSUMED" in current_states:
+                raise ContractError("authorization_already_consumed", "a consumed generation cannot be advanced")
+            self._invalidate_pending_authorizations_locked()
+            self._generation += 1
+            return self._generation
 
 
 def _validate_extension_safety(document: Mapping[str, Any]) -> None:
@@ -738,76 +796,119 @@ def _dedupe_reason(exc: Exception) -> str:
     return DEDUPE_TRANSACTION_FAILED
 
 
-def process_wire_event_v1_receipt_in_transaction(raw_bytes: bytes, context: _TrustedReceiptContextV1, transaction: DedupeReceiptTransaction) -> ReceiptProcessingResultV1:
-    raw_hash: str | None = None
-    parsed: dict | None = None
+def _preflight_wire_event_v1_receipt(raw_bytes: bytes, context: _TrustedReceiptContextV1) -> tuple[str | None, dict | None, ReceiptProcessingResultV1 | None]:
+    """Complete the raw/shape boundary before canonical dedupe begins."""
     try:
         raw_hash = _bounded_raw_hash(raw_bytes)
-        if not isinstance(context, _TrustedReceiptContextV1) or raw_hash != context.raw_content_hash:
-            raise ContractError("trusted_raw_receipt_mismatch", "bytes differ from receipt context")
-        transaction.assert_current_context(context)
-        transaction.record_receipt(raw_hash)
-        try:
-            parsed = _strict_json_object(raw_bytes)
-        except ContractError as exc:
-            reason = exc.code.upper()
-            transaction.persist_decision(decision=None, canonical_event_id=None, processing_status="REJECTED", reason_code=reason, state_mutation_allowed=False, dispatch_allowed=False)
-            transaction.commit()
-            return _processing_result(context, status="REJECTED", reason=reason, raw_hash=raw_hash, transaction_id=transaction.transaction_id, detail=exc.code)
-        identity_problem = _lifecycle_identity_problem(parsed)
-        if identity_problem:
-            transaction.persist_decision(decision=None, canonical_event_id=None, processing_status="REJECTED", reason_code=identity_problem, state_mutation_allowed=False, dispatch_allowed=False)
-            transaction.commit()
-            return _processing_result(context, status="REJECTED", reason=identity_problem, raw_hash=raw_hash, wire=parsed, transaction_id=transaction.transaction_id)
-        try:
-            validate_wire_event_v1_shape(parsed)
-        except ContractError as exc:
-            reason = "WIRE_VALIDATION_REJECTED"
-            transaction.persist_decision(decision=None, canonical_event_id=None, processing_status="REJECTED", reason_code=reason, state_mutation_allowed=False, dispatch_allowed=False)
-            transaction.commit()
-            return _processing_result(context, status="REJECTED", reason=reason, raw_hash=raw_hash, wire=parsed, transaction_id=transaction.transaction_id, detail=exc.code)
-        canonical_hash, _, semantic_hash, canonical_id = _identity_values(parsed)
-        exact = transaction.reserve_exact(context.transport_identity, canonical_hash)
-        semantic = transaction.reserve_semantic(semantic_hash)
-        if type(exact) is not bool or type(semantic) is not bool:
-            raise ContractError("dedupe_authority_invalid_result", "reserve methods must return bool")
-        prior = transaction.prior_canonical_event_ids
-        if not isinstance(prior, tuple):
-            raise ContractError("dedupe_authority_invalid_result", "transaction did not expose deterministic prior IDs")
-        decision = DedupeDecision(exact, semantic, prior)
-        canonical = _build_canonical(parsed, context, decision)
-        validation = canonical["validation"]
-        transaction.persist_decision(
-            decision=decision,
-            canonical_event_id=canonical_id,
-            processing_status=validation["status"],
-            reason_code=validation["reason_codes"][0],
-            state_mutation_allowed=validation["state_mutation_allowed"],
-            dispatch_allowed=validation["dispatch_allowed"],
+    except ContractError as exc:
+        return None, None, _processing_result(
+            context if isinstance(context, _TrustedReceiptContextV1) else None,
+            status="REJECTED", reason=exc.code.upper(), raw_hash=None,
+            detail=exc.code,
         )
-        transaction.commit()
-        return _processing_result(context, status=validation["status"], reason=validation["reason_codes"][0], raw_hash=raw_hash, canonical=canonical, wire=parsed, transaction_id=transaction.transaction_id)
+    if not isinstance(context, _TrustedReceiptContextV1) or raw_hash != context.raw_content_hash:
+        return raw_hash, None, _processing_result(
+            context if isinstance(context, _TrustedReceiptContextV1) else None,
+            status="ERROR", reason=TRUSTED_RECEIPT_CONTEXT_MISMATCH,
+            raw_hash=raw_hash, detail="trusted_raw_receipt_mismatch",
+        )
+    try:
+        parsed = _strict_json_object(raw_bytes)
+    except ContractError as exc:
+        return raw_hash, None, _processing_result(
+            context, status="REJECTED", reason=exc.code.upper(),
+            raw_hash=raw_hash, detail=exc.code,
+        )
+    identity_problem = _lifecycle_identity_problem(parsed)
+    if identity_problem:
+        return raw_hash, parsed, _processing_result(
+            context, status="REJECTED", reason=identity_problem,
+            raw_hash=raw_hash, wire=parsed,
+        )
+    try:
+        validate_wire_event_v1_shape(parsed)
+    except ContractError as exc:
+        return raw_hash, parsed, _processing_result(
+            context, status="REJECTED", reason="WIRE_VALIDATION_REJECTED",
+            raw_hash=raw_hash, wire=parsed, detail=exc.code,
+        )
+    return raw_hash, parsed, None
+
+
+def _process_validated_wire_event_v1_receipt(
+    raw_hash: str,
+    parsed: dict,
+    context: _TrustedReceiptContextV1,
+    transaction: DedupeReceiptTransaction,
+) -> ReceiptProcessingResultV1:
+    transaction.assert_current_context(context)
+    transaction.record_receipt(raw_hash)
+    canonical_hash, _, semantic_hash, canonical_id = _identity_values(parsed)
+    exact = transaction.reserve_exact(context.transport_identity, canonical_hash)
+    semantic = transaction.reserve_semantic(semantic_hash)
+    if type(exact) is not bool or type(semantic) is not bool:
+        raise ContractError("dedupe_authority_invalid_result", "reserve methods must return bool")
+    prior = transaction.prior_canonical_event_ids
+    if not isinstance(prior, tuple):
+        raise ContractError("dedupe_authority_invalid_result", "transaction did not expose deterministic prior IDs")
+    decision = DedupeDecision(exact, semantic, prior)
+    canonical = _build_canonical(parsed, context, decision)
+    validation = canonical["validation"]
+    transaction.persist_decision(
+        decision=decision,
+        canonical_event_id=canonical_id,
+        processing_status=validation["status"],
+        reason_code=validation["reason_codes"][0],
+        state_mutation_allowed=validation["state_mutation_allowed"],
+        dispatch_allowed=validation["dispatch_allowed"],
+    )
+    transaction.commit()
+    return _processing_result(
+        context, status=validation["status"],
+        reason=validation["reason_codes"][0], raw_hash=raw_hash,
+        canonical=canonical, wire=parsed, transaction_id=transaction.transaction_id,
+    )
+
+
+def process_wire_event_v1_receipt_in_transaction(raw_bytes: bytes, context: _TrustedReceiptContextV1, transaction: DedupeReceiptTransaction) -> ReceiptProcessingResultV1:
+    raw_hash, parsed, rejection = _preflight_wire_event_v1_receipt(raw_bytes, context)
+    if rejection is not None:
+        return rejection
+    assert raw_hash is not None and parsed is not None
+    try:
+        return _process_validated_wire_event_v1_receipt(raw_hash, parsed, context, transaction)
     except Exception as exc:
         try:
             if not transaction.committed and not transaction.closed:
                 transaction.rollback()
         except Exception:
             pass
-        return _processing_result(context if isinstance(context, _TrustedReceiptContextV1) else None, status="ERROR", reason=_dedupe_reason(exc), raw_hash=raw_hash, wire=parsed, transaction_id=getattr(transaction, "transaction_id", None), detail=type(exc).__name__)
+        return _processing_result(
+            context, status="ERROR", reason=_dedupe_reason(exc),
+            raw_hash=raw_hash, wire=parsed,
+            transaction_id=getattr(transaction, "transaction_id", None),
+            detail=type(exc).__name__,
+        )
 
 
 def process_wire_event_v1_receipt(raw_bytes: bytes, context: _TrustedReceiptContextV1, dedupe_authority: DedupeAuthority | None) -> ReceiptProcessingResultV1:
-    raw_hash = _sha256(raw_bytes) if isinstance(raw_bytes, bytes) and len(raw_bytes) <= MAX_DOCUMENT_BYTES else None
+    raw_hash, parsed, rejection = _preflight_wire_event_v1_receipt(raw_bytes, context)
+    if rejection is not None:
+        return rejection
+    assert raw_hash is not None and parsed is not None
     if not isinstance(dedupe_authority, DedupeAuthority):
-        return _processing_result(context if isinstance(context, _TrustedReceiptContextV1) else None, status="ERROR", reason=DEDUPE_AUTHORITY_REQUIRED, raw_hash=raw_hash)
+        return _processing_result(context, status="ERROR", reason=DEDUPE_AUTHORITY_REQUIRED, raw_hash=raw_hash, wire=parsed)
     try:
         transaction = dedupe_authority.begin_receipt_transaction(context)
         if not isinstance(transaction, DedupeReceiptTransaction):
             raise ContractError("dedupe_authority_invalid_result", "begin must return DedupeReceiptTransaction")
         with transaction:
-            return process_wire_event_v1_receipt_in_transaction(raw_bytes, context, transaction)
+            return _process_validated_wire_event_v1_receipt(raw_hash, parsed, context, transaction)
     except Exception as exc:
-        return _processing_result(context if isinstance(context, _TrustedReceiptContextV1) else None, status="ERROR", reason=_dedupe_reason(exc), raw_hash=raw_hash, detail=type(exc).__name__)
+        return _processing_result(
+            context, status="ERROR", reason=_dedupe_reason(exc),
+            raw_hash=raw_hash, wire=parsed, detail=type(exc).__name__,
+        )
 
 
 def _verification_failure(action: str, reason: str, context: _TrustedReceiptContextV1 | None = None, transaction: DedupeReceiptTransaction | None = None, canonical_hash: str | None = None) -> CanonicalVerificationResultV1:
