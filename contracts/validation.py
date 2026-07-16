@@ -5,8 +5,9 @@ import json
 import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal
 from functools import lru_cache
-from typing import Any
+from typing import Any, Mapping
 
 from referencing import Registry, Resource
 
@@ -43,14 +44,49 @@ def _schema(contract: str) -> dict:
 
 
 def canonical_json(document: Any) -> str:
-    """Deterministic JSON: sorted keys, compact separators, UTF-8 text, finite numbers.
+    """Return Project A deterministic JSON (deliberately not RFC 8785).
 
-    Integers use base-10 JSON integers. Floats use Python's shortest round-trip
-    JSON representation. Booleans and null use the lowercase JSON literals.
-    Arrays retain order; object keys, including extension bags, are sorted.
+    Object keys are Unicode-code-point sorted, strings are UTF-8/JSON escaped
+    without NFC normalization, arrays retain order, and all finite numeric
+    values use a normalized base-10 representation.  ``1``, ``1.0``, ``1e0``
+    and negative zero therefore serialize identically.  Binary floats first
+    pass through their stable shortest decimal spelling; trusted Wire V1 byte
+    parsing uses :class:`Decimal` directly.
     """
-    return json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
-                      allow_nan=False)
+
+    def render(value: Any) -> str:
+        if value is None:
+            return "null"
+        if value is True:
+            return "true"
+        if value is False:
+            return "false"
+        if isinstance(value, str):
+            return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        if isinstance(value, int):
+            return str(value)
+        if isinstance(value, (float, Decimal)):
+            decimal = Decimal(str(value)) if isinstance(value, float) else value
+            if not decimal.is_finite():
+                raise ValueError("non-finite numbers are not canonicalizable")
+            if decimal.is_zero():
+                return "0"
+            normalized = decimal.normalize()
+            rendered = format(normalized, "f")
+            if "." in rendered:
+                rendered = rendered.rstrip("0").rstrip(".")
+            return rendered
+        if isinstance(value, Mapping):
+            if not all(isinstance(key, str) for key in value):
+                raise TypeError("JSON object keys must be strings")
+            return "{" + ",".join(
+                f"{render(key)}:{render(value[key])}" for key in sorted(value)
+            ) + "}"
+        if isinstance(value, (list, tuple)):
+            return "[" + ",".join(render(item) for item in value) + "]"
+        raise TypeError(f"unsupported JSON value: {type(value).__name__}")
+
+    return render(document)
 
 
 def canonical_json_bytes(document: Any) -> bytes:

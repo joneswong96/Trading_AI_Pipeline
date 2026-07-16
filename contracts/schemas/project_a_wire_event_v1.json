@@ -54,7 +54,7 @@
             }
           ]
         },
-        "diagnostics": {"$ref": "#/$defs/extensions"}
+        "diagnostics": {"$ref": "#/$defs/diagnostics"}
       }
     },
     "setupOrigin": {
@@ -148,10 +148,24 @@
       "required": ["direction", "entry", "sl", "tp", "rr"],
       "properties": {"direction": {"type": "string", "enum": ["LONG", "SHORT"]}, "entry": {"$ref": "#/$defs/price"}, "sl": {"$ref": "#/$defs/price"}, "tp": {"$ref": "#/$defs/price"}, "rr": {"const": 1.0}}
     },
-    "extensionValue": {"type": ["string", "number", "boolean", "null"], "maxLength": 4096, "minimum": -1000000000, "maximum": 1000000000},
+    "diagnosticNote": {"type": "string", "maxLength": 256},
+    "diagnostics": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "build_note": {"$ref": "#/$defs/diagnosticNote"},
+        "fixture_note": {"$ref": "#/$defs/diagnosticNote"},
+        "producer_latency_ms": {"type": "number", "minimum": 0, "maximum": 60000}
+      },
+      "maxProperties": 3
+    },
     "extensions": {
-      "type": "object", "additionalProperties": {"$ref": "#/$defs/extensionValue"},
-      "propertyNames": {"pattern": "^[a-z][a-z0-9_]{0,39}$"}, "maxProperties": 16
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "fixture_note": {"$ref": "#/$defs/diagnosticNote"},
+        "optional_5s_arrow": {"type": "string", "enum": ["UP", "DOWN", "NEUTRAL", "UNKNOWN"]},
+        "observed_spread_points": {"type": "number", "minimum": 0, "maximum": 1000000000}
+      },
+      "maxProperties": 3
     }
   }
 }

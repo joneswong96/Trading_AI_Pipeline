@@ -1,6 +1,6 @@
 # Lifecycle and disposition decision
 
-Status: **Recommended compatibility ruling; no executable change**
+Status: **V0.2 frozen; V1 reader-only fail-closed ruling implemented**
 
 ## Frozen Event 0.2 ruling
 
@@ -46,6 +46,13 @@ the frozen validator or schema in this task.
 Wire Event 1.0 reports a lifecycle **transition request/evidence**, while
 Canonical Event 1.0 reports whether Session 2 applied it. Do not overload one
 `disposition` word for both producer intent and trusted processing outcome.
+
+The reader foundation never permits a V1 lifecycle state mutation unless symbol,
+AOI, SNR identity, hypothesis, and setup origin produce a verified canonical
+`setup_id`. Missing identity yields `REJECTED / MISSING_CANONICAL_SETUP_IDENTITY`,
+`state_mutation_allowed=false`, and `dispatch_allowed=false`, while retaining the
+trusted raw receipt and validation audit. Receipt, transport, retry, machine, or
+random values never enter setup identity.
 
 The future contract should explicitly define:
 

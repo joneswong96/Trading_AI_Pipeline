@@ -17,11 +17,13 @@ from contracts import (
     ContractError,
     canonical_json,
     canonical_json_bytes,
-    canonicalize_wire_event_v1,
+    InMemoryDedupeAuthority,
+    construct_trusted_canonical_event_v1,
     read_project_a_event,
     semantic_evidence_projection,
     validate_contract,
 )
+from contracts.event_v1 import _issue_trusted_receipt_context
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "fixtures" / "project_a"
@@ -145,47 +147,41 @@ def replay_event_v1_reader_foundation() -> dict:
     if migration.get("writer_enablement") != "DISABLED":
         raise ReplayFailure("Event V1 writer must remain disabled")
 
+    authority = InMemoryDedupeAuthority()
+
+    def trusted(name, receipt_id, received_at, transport_identity, canonicalized_at):
+        wire = vectors["documents"][name]
+        raw = canonical_json_bytes(wire)
+        context = _issue_trusted_receipt_context(
+            raw,
+            receipt_id=receipt_id,
+            received_at=received_at,
+            transport_identity=transport_identity,
+            source_adapter_identity="offline_replay_adapter_v1",
+            immutable_raw_reference=receipt_id + "_raw",
+            canonicalized_at=canonicalized_at,
+            replay_clock="2026-07-16T02:00:00Z",
+        )
+        return construct_trusted_canonical_event_v1(raw, context, authority)
+
     baseline_wire = vectors["documents"]["rejection_ready"]
-    baseline = canonicalize_wire_event_v1(
-        baseline_wire,
-        raw_bytes=canonical_json_bytes(baseline_wire),
-        receipt_id="rcpt_replay_20260716_1001",
-        received_at="2026-07-16T01:01:01.250Z",
-        transport_identity="offline_replay_request_1001",
-        canonicalized_at="2026-07-16T01:01:01.300Z",
-        replay_clock="2026-07-16T02:00:00Z",
+    baseline = trusted(
+        "rejection_ready", "rcpt_replay_20260716_1001", "2026-07-16T01:01:01.250Z",
+        "offline_replay_request_1001", "2026-07-16T01:01:01.300Z",
     )
-    exact = canonicalize_wire_event_v1(
-        baseline_wire,
-        raw_bytes=canonical_json_bytes(baseline_wire),
-        receipt_id="rcpt_replay_20260716_1002",
-        received_at="2026-07-16T01:01:02Z",
-        transport_identity="offline_replay_request_1001",
-        canonicalized_at="2026-07-16T01:01:02.100Z",
-        replay_clock="2026-07-16T02:00:00Z",
-        known_receipt_keys={("offline_replay_request_1001", baseline["canonical_content_hash"])},
+    exact = trusted(
+        "rejection_ready", "rcpt_replay_20260716_1002", "2026-07-16T01:01:02Z",
+        "offline_replay_request_1001", "2026-07-16T01:01:02.100Z",
     )
     noisy_wire = vectors["documents"]["rejection_metadata_changed"]
-    noisy = canonicalize_wire_event_v1(
-        noisy_wire,
-        raw_bytes=canonical_json_bytes(noisy_wire),
-        receipt_id="rcpt_replay_20260716_1003",
-        received_at="2026-07-16T01:01:02.250Z",
-        transport_identity="offline_replay_request_1003",
-        canonicalized_at="2026-07-16T01:01:02.300Z",
-        replay_clock="2026-07-16T02:00:00Z",
-        known_semantic_hashes={baseline["semantic_evidence_hash"]},
+    noisy = trusted(
+        "rejection_metadata_changed", "rcpt_replay_20260716_1003", "2026-07-16T01:01:02.250Z",
+        "offline_replay_request_1003", "2026-07-16T01:01:02.300Z",
     )
     new_wire = vectors["documents"]["rejection_new_reaction"]
-    new_evidence = canonicalize_wire_event_v1(
-        new_wire,
-        raw_bytes=canonical_json_bytes(new_wire),
-        receipt_id="rcpt_replay_20260716_1004",
-        received_at="2026-07-16T01:02:01.250Z",
-        transport_identity="offline_replay_request_1004",
-        canonicalized_at="2026-07-16T01:02:01.300Z",
-        replay_clock="2026-07-16T02:00:00Z",
-        known_semantic_hashes={baseline["semantic_evidence_hash"]},
+    new_evidence = trusted(
+        "rejection_new_reaction", "rcpt_replay_20260716_1004", "2026-07-16T01:02:01.250Z",
+        "offline_replay_request_1004", "2026-07-16T01:02:01.300Z",
     )
     legacy = _load_json("event_cases.json")["accepted_alert"]["payload"]
     legacy_result = read_project_a_event(legacy)

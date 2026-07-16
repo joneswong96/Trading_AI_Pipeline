@@ -1,8 +1,9 @@
-"""Reader-first Project A Wire/Canonical Event V1 foundations.
+"""Reader-only Project A Event V1 trust-boundary foundation.
 
-No writer or runtime endpoint is enabled here. The module validates recorded
-documents, builds deterministic canonical records at a trusted ingress boundary,
-and selects explicitly versioned readers without reinterpreting Event 0.2.
+JSON Schema validation establishes document shape only.  Receipt, dedupe,
+validation, mutation, dispatch, and audit authority exist only on the frozen
+runtime wrappers produced by the trusted constructor or verifier below.  No V1
+writer or external endpoint is enabled by this module.
 """
 from __future__ import annotations
 
@@ -10,10 +11,12 @@ import hashlib
 import json
 import math
 import re
+from abc import ABC, abstractmethod
 from copy import deepcopy
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import AbstractSet, Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from .registry import (
     EVENT_SCHEMA_V0_2,
@@ -23,15 +26,17 @@ from .registry import (
 from .validation import (
     MAX_DOCUMENT_BYTES,
     ContractError,
-    canonical_json,
     canonical_json_bytes,
     validate_contract,
 )
 
-VALIDATOR_VERSION = "project-a-event-v1/1.0"
-PROJECTION_VERSION = "project-a-evidence/1.0"
+VALIDATOR_VERSION = "project-a-event-v1/1.1"
+PROJECTION_VERSION = "project-a-evidence/1.1"
 UNSUPPORTED_LIFECYCLE_V02 = "UNSUPPORTED_LIFECYCLE_V02"
+MISSING_CANONICAL_SETUP_IDENTITY = "MISSING_CANONICAL_SETUP_IDENTITY"
 _UTC_V1 = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$")
+_SAFE_RECEIPT_ID = re.compile(r"^rcpt_[A-Za-z0-9._:-]{8,120}$")
+_SAFE_IDENTITY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{2,119}$")
 _LIFECYCLE_TYPES = {
     "SETUP_INVALIDATED",
     "SETUP_EXPIRED",
@@ -45,52 +50,374 @@ _UNSUPPORTED_V02_LIFECYCLE = {
     "THESIS_INVALIDATED",
 }
 _TIMEFRAME_ORDER = {"1m": 0, "5m": 1, "15m": 2, "30m": 3}
+_SEMANTIC_TIMESTAMP_KEYS = {
+    "bar_close", "evidence_time", "started_at", "ended_at", "effective_at"
+}
+_RESERVED_EXTENSION_CONCEPTS = {
+    "broker", "account", "order", "trade", "execution", "live", "mt5live",
+    "endpoint", "webhook", "route", "routing", "receipt", "receivedat",
+    "canonical", "hash", "validation", "dedupe", "dispatch", "retry", "audit",
+    "permission", "statemutation", "secret", "token", "credential",
+}
+_TRUSTED_RUNTIME_MARKER = object()
 
 
 def _sha256(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def _strict_utc(value: str, field: str) -> datetime:
+def _strict_utc(value: str, field_name: str) -> datetime:
     if not isinstance(value, str) or not _UTC_V1.fullmatch(value):
-        raise ContractError("timestamp_not_rfc3339_utc", "expected strict UTC RFC 3339", field)
+        raise ContractError(
+            "timestamp_not_rfc3339_utc",
+            "expected UTC RFC 3339 with zero to three fractional digits",
+            field_name,
+        )
     try:
         return datetime.fromisoformat(value[:-1] + "+00:00").astimezone(timezone.utc)
     except ValueError as exc:
-        raise ContractError("timestamp_invalid", str(exc), field) from exc
+        raise ContractError("timestamp_invalid", str(exc), field_name) from exc
 
 
-def _json_no_duplicate_keys(raw_bytes: bytes) -> Any:
-    def pairs(pairs_: Iterable[tuple[str, Any]]) -> dict[str, Any]:
+def _normalized_utc_millis(value: str, field_name: str) -> str:
+    parsed = _strict_utc(value, field_name)
+    return parsed.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _bounded_raw_hash(raw_bytes: bytes) -> str:
+    if not isinstance(raw_bytes, bytes):
+        raise ContractError("raw_bytes_required", "trusted ingress requires exact bytes")
+    if len(raw_bytes) > MAX_DOCUMENT_BYTES:
+        raise ContractError("raw_document_too_large", f"maximum is {MAX_DOCUMENT_BYTES} bytes")
+    return _sha256(raw_bytes)
+
+
+def _strict_json_object(raw_bytes: bytes) -> dict:
+    """Hashing is performed by the caller before this decode/parse step."""
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        raise ContractError("wire_bom_forbidden", "UTF-8 BOM is prohibited")
+
+    def pairs(items: Iterable[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
-        for key, value in pairs_:
+        for key, value in items:
             if key in result:
                 raise ContractError("duplicate_json_key", f"duplicate key: {key}")
             result[key] = value
         return result
 
     try:
-        text = raw_bytes.decode("utf-8")
+        text = raw_bytes.decode("utf-8", errors="strict")
     except UnicodeDecodeError as exc:
         raise ContractError("wire_not_utf8", str(exc)) from exc
     try:
-        return json.loads(
+        value = json.loads(
             text,
             object_pairs_hook=pairs,
-            parse_constant=lambda value: (_ for _ in ()).throw(
-                ContractError("non_finite_number", value)
+            parse_int=Decimal,
+            parse_float=Decimal,
+            parse_constant=lambda token: (_ for _ in ()).throw(
+                ContractError("non_finite_number", token)
             ),
         )
     except ContractError:
         raise
     except (json.JSONDecodeError, ValueError) as exc:
         raise ContractError("wire_json_invalid", str(exc)) from exc
+    if not isinstance(value, dict):
+        raise ContractError("wire_json_object_required", "Wire Event V1 must be one JSON object")
+    return value
 
 
-def _validate_unique_timeframes(items: list[dict], field: str) -> None:
+def _document_copy(value: Mapping[str, Any]) -> dict:
+    return deepcopy(dict(value))
+
+
+@dataclass(frozen=True)
+class ParsedWireEventV1:
+    """Shape-valid Wire V1 data; this wrapper carries no receipt authority."""
+
+    _document: dict = field(repr=False)
+    observed_raw_content_hash: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_document", deepcopy(self._document))
+
+    @property
+    def document(self) -> dict:
+        return deepcopy(self._document)
+
+
+@dataclass(frozen=True)
+class CanonicalEventV1Document:
+    """Shape-valid canonical JSON document with explicitly no trusted authority."""
+
+    _document: dict = field(repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_document", deepcopy(self._document))
+
+    @property
+    def document(self) -> dict:
+        return deepcopy(self._document)
+
+
+@dataclass(frozen=True, init=False)
+class TrustedCanonicalEventV1:
+    """Authority-bearing runtime value; construction requires a private marker."""
+
+    _document: dict = field(repr=False)
+    _authority_marker: object = field(repr=False, compare=False)
+
+    def __init__(self, document: dict, authority_marker: object) -> None:
+        if authority_marker is not _TRUSTED_RUNTIME_MARKER:
+            raise ContractError("trusted_factory_required", "trusted events require the factory")
+        object.__setattr__(self, "_document", deepcopy(document))
+        object.__setattr__(self, "_authority_marker", authority_marker)
+
+    @property
+    def document(self) -> dict:
+        return deepcopy(self._document)
+
+    def __getitem__(self, key: str) -> Any:
+        return deepcopy(self._document[key])
+
+
+@dataclass(frozen=True, init=False)
+class TrustedReceiptContext:
+    """Non-JSON authority minted only by trusted ingress/replay infrastructure."""
+
+    receipt_id: str
+    received_at: str
+    transport_identity: str
+    source_adapter_identity: str
+    receipt_provenance: str
+    raw_content_hash: str
+    immutable_raw_reference: str
+    canonicalized_at: str
+    replay_clock: str | None
+    transport_attempt_id: str | None
+    _authority_marker: object = field(repr=False, compare=False)
+
+    def __init__(
+        self,
+        *,
+        receipt_id: str,
+        received_at: str,
+        transport_identity: str,
+        source_adapter_identity: str,
+        receipt_provenance: str,
+        raw_content_hash: str,
+        immutable_raw_reference: str,
+        canonicalized_at: str,
+        replay_clock: str | None,
+        transport_attempt_id: str | None,
+        authority_marker: object,
+    ) -> None:
+        if authority_marker is not _TRUSTED_RUNTIME_MARKER:
+            raise ContractError("trusted_receipt_factory_required", "receipt context is not caller data")
+        for name, value in locals().copy().items():
+            if name not in {"self", "authority_marker"}:
+                object.__setattr__(self, name, value)
+        object.__setattr__(self, "_authority_marker", authority_marker)
+
+
+def _issue_trusted_receipt_context(
+    raw_bytes: bytes,
+    *,
+    receipt_id: str,
+    received_at: str,
+    transport_identity: str,
+    source_adapter_identity: str,
+    immutable_raw_reference: str,
+    canonicalized_at: str,
+    replay_clock: str | None = None,
+    transport_attempt_id: str | None = None,
+) -> TrustedReceiptContext:
+    """Internal ingress hook: bind/hash bytes before any decode or JSON parse."""
+    raw_hash = _bounded_raw_hash(raw_bytes)
+    if not _SAFE_RECEIPT_ID.fullmatch(receipt_id):
+        raise ContractError("trusted_receipt_id", "invalid trusted receipt_id")
+    for name, value in {
+        "transport_identity": transport_identity,
+        "source_adapter_identity": source_adapter_identity,
+        "immutable_raw_reference": immutable_raw_reference,
+    }.items():
+        if not isinstance(value, str) or not _SAFE_IDENTITY.fullmatch(value):
+            raise ContractError("trusted_receipt_identity", f"invalid {name}")
+    received = _strict_utc(received_at, "$.trusted_receipt.received_at")
+    canonicalized = _strict_utc(canonicalized_at, "$.trusted_receipt.canonicalized_at")
+    if canonicalized < received:
+        raise ContractError("canonicalized_before_received", "canonicalized_at precedes received_at")
+    if replay_clock is not None:
+        _strict_utc(replay_clock, "$.trusted_receipt.replay_clock")
+    if transport_attempt_id is not None and not _SAFE_IDENTITY.fullmatch(transport_attempt_id):
+        raise ContractError("trusted_receipt_identity", "invalid transport_attempt_id")
+    return TrustedReceiptContext(
+        receipt_id=receipt_id,
+        received_at=received_at,
+        transport_identity=transport_identity,
+        source_adapter_identity=source_adapter_identity,
+        receipt_provenance="TRUSTED_INGRESS",
+        raw_content_hash=raw_hash,
+        immutable_raw_reference=immutable_raw_reference,
+        canonicalized_at=canonicalized_at,
+        replay_clock=replay_clock,
+        transport_attempt_id=transport_attempt_id,
+        authority_marker=_TRUSTED_RUNTIME_MARKER,
+    )
+
+
+@dataclass(frozen=True)
+class DedupeDecision:
+    exact_receipt_duplicate: bool
+    semantic_evidence_duplicate: bool
+    prior_canonical_event_ids: tuple[str, ...]
+
+
+class DedupeAuthorityUnavailable(RuntimeError):
+    pass
+
+
+class DedupeAuthority(ABC):
+    """Required durable authority contract; absence/unavailability fails closed."""
+
+    @property
+    @abstractmethod
+    def durable(self) -> bool:
+        raise NotImplementedError
+
+    @abstractmethod
+    def evaluate_and_record(
+        self,
+        *,
+        receipt_id: str,
+        transport_identity: str,
+        canonical_content_hash: str,
+        semantic_evidence_hash: str,
+        canonical_event_id: str,
+    ) -> DedupeDecision:
+        raise NotImplementedError
+
+    @abstractmethod
+    def decision_for(
+        self,
+        *,
+        receipt_id: str,
+        transport_identity: str,
+        canonical_content_hash: str,
+        semantic_evidence_hash: str,
+        canonical_event_id: str,
+    ) -> DedupeDecision:
+        raise NotImplementedError
+
+
+class InMemoryDedupeAuthority(DedupeAuthority):
+    """Deterministic offline-test/replay implementation, never a production store."""
+
+    def __init__(self, *, available: bool = True) -> None:
+        self.available = available
+        self._exact: dict[tuple[str, str], list[str]] = {}
+        self._semantic: dict[str, list[str]] = {}
+        self._receipts: dict[str, tuple[tuple[str, str, str], DedupeDecision]] = {}
+
+    @property
+    def durable(self) -> bool:
+        return False
+
+    def _require_available(self) -> None:
+        if not self.available:
+            raise DedupeAuthorityUnavailable("dedupe authority unavailable")
+
+    def evaluate_and_record(
+        self,
+        *,
+        receipt_id: str,
+        transport_identity: str,
+        canonical_content_hash: str,
+        semantic_evidence_hash: str,
+        canonical_event_id: str,
+    ) -> DedupeDecision:
+        self._require_available()
+        if receipt_id in self._receipts:
+            raise ContractError("duplicate_receipt_id", "receipt_id already recorded")
+        exact_key = (transport_identity, canonical_content_hash)
+        exact_ids = self._exact.get(exact_key, [])
+        semantic_ids = self._semantic.get(semantic_evidence_hash, [])
+        decision = DedupeDecision(
+            bool(exact_ids),
+            bool(semantic_ids),
+            tuple(dict.fromkeys([*exact_ids, *semantic_ids]))[:16],
+        )
+        identity = (transport_identity, canonical_content_hash, semantic_evidence_hash)
+        self._receipts[receipt_id] = (identity, decision)
+        self._exact.setdefault(exact_key, []).append(canonical_event_id)
+        self._semantic.setdefault(semantic_evidence_hash, []).append(canonical_event_id)
+        return decision
+
+    def decision_for(
+        self,
+        *,
+        receipt_id: str,
+        transport_identity: str,
+        canonical_content_hash: str,
+        semantic_evidence_hash: str,
+        canonical_event_id: str,
+    ) -> DedupeDecision:
+        self._require_available()
+        stored = self._receipts.get(receipt_id)
+        if stored is None:
+            raise ContractError("dedupe_receipt_not_recorded", "receipt has no durable decision")
+        identity, decision = stored
+        expected = (transport_identity, canonical_content_hash, semantic_evidence_hash)
+        if identity != expected:
+            raise ContractError("dedupe_identity_mismatch", "durable dedupe identity differs")
+        return decision
+
+
+def _require_dedupe_authority(
+    authority: DedupeAuthority | None,
+    context: TrustedReceiptContext,
+) -> DedupeAuthority:
+    if not isinstance(authority, DedupeAuthority):
+        raise ContractError("dedupe_authority_required", "trusted processing requires dedupe authority")
+    if not authority.durable and context.replay_clock is None:
+        raise ContractError(
+            "durable_dedupe_authority_required",
+            "non-replay trusted ingress requires a durable dedupe authority",
+        )
+    return authority
+
+
+def _dedupe_call(callable_, **kwargs) -> DedupeDecision:
+    try:
+        return callable_(**kwargs)
+    except DedupeAuthorityUnavailable as exc:
+        raise ContractError("dedupe_authority_unavailable", str(exc)) from exc
+
+
+def _validate_extension_safety(document: Mapping[str, Any]) -> None:
+    bags = (
+        ("$.extensions", document.get("extensions")),
+        ("$.source.diagnostics", document.get("source", {}).get("diagnostics")
+         if isinstance(document.get("source"), Mapping) else None),
+    )
+    for path, bag in bags:
+        if not isinstance(bag, Mapping):
+            continue
+        for key, value in bag.items():
+            normalized_key = re.sub(r"[^a-z0-9]", "", str(key).lower())
+            if any(concept in normalized_key for concept in _RESERVED_EXTENSION_CONCEPTS):
+                raise ContractError("reserved_extension_key", "control-like extension key is prohibited", f"{path}.{key}")
+            if isinstance(value, str):
+                normalized_value = re.sub(r"[^a-z0-9]", "", value.lower())
+                if any(concept in normalized_value for concept in _RESERVED_EXTENSION_CONCEPTS):
+                    raise ContractError("reserved_extension_value", "control-like extension value is prohibited", f"{path}.{key}")
+
+
+def _validate_unique_timeframes(items: list[dict], field_name: str) -> None:
     values = [item["timeframe"] for item in items]
     if len(values) != len(set(values)):
-        raise ContractError("duplicate_timeframe_evidence", "timeframe entries must be unique", field)
+        raise ContractError("duplicate_timeframe_evidence", "timeframe entries must be unique", field_name)
 
 
 def _validate_geometry(geometry: dict, hypothesis: str | None) -> None:
@@ -102,19 +429,35 @@ def _validate_geometry(geometry: dict, hypothesis: str | None) -> None:
         raise ContractError("trade_geometry", "LONG requires sl < entry < tp")
     if direction == "SHORT" and not (tp < entry < sl):
         raise ContractError("trade_geometry", "SHORT requires tp < entry < sl")
-    if not math.isclose(abs(tp - entry), abs(entry - sl), rel_tol=0, abs_tol=1e-9):
+    if Decimal(str(abs(tp - entry))) != Decimal(str(abs(entry - sl))):
         raise ContractError("rr_not_one_to_one", "geometry must be exactly 1:1")
 
 
-def validate_wire_event_v1(document: dict) -> dict:
-    """Validate a producer-known Wire Event V1 without adding ingress fields."""
+def _validate_semantic_timestamps(value: Any, path: str = "$") -> None:
+    if isinstance(value, Mapping):
+        for key, child in value.items():
+            child_path = f"{path}.{key}"
+            if key in _SEMANTIC_TIMESTAMP_KEYS:
+                _strict_utc(child, child_path)
+            else:
+                _validate_semantic_timestamps(child, child_path)
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            _validate_semantic_timestamps(child, f"{path}[{index}]")
+
+
+def validate_wire_event_v1_shape(document: dict) -> dict:
+    """Validate Wire V1 syntax/shape/producer semantics without granting authority."""
+    if not isinstance(document, dict):
+        raise ContractError("document_type", "document must be a JSON object")
+    _validate_extension_safety(document)
     validate_contract(PROJECT_A_WIRE_EVENT_V1, document)
+    _validate_semantic_timestamps(document["evidence"], "$.evidence")
     occurred = _strict_utc(document["occurred_at"], "$.occurred_at")
     if document.get("emitted_at") is not None:
         emitted = _strict_utc(document["emitted_at"], "$.emitted_at")
         if emitted < occurred:
             raise ContractError("emitted_before_occurred", "emitted_at precedes occurred_at")
-
     expected_types = {
         "TELEMETRY": {"SNR_UPDATE", "EXPANSION_UPDATE"},
         "SETUP_CANDIDATE": {"SETUP_CANDIDATE"},
@@ -123,20 +466,18 @@ def validate_wire_event_v1(document: dict) -> dict:
     }
     if document["event_type"] not in expected_types[document["event_class"]]:
         raise ContractError("event_class_type_mismatch", "event type is invalid for event class")
-
     evidence = document["evidence"]
     _validate_unique_timeframes(evidence["hpa"], "$.evidence.hpa")
     _validate_unique_timeframes(evidence["momentum"], "$.evidence.momentum")
     snr = evidence["snr"]
     if snr is not None and snr["low"] > snr["high"]:
         raise ContractError("snr_bounds", "snr.low must be <= snr.high")
-
     if document["event_class"] != "TELEMETRY" and document["setup_origin"] is None:
         raise ContractError("setup_origin_required", "non-telemetry events require setup origin")
     if document["event_class"] == "ANALYSIS_READY":
-        for field in ("hypothesis", "path"):
-            if document[field] is None:
-                raise ContractError(f"analysis_ready_{field}_required", f"{field} is required")
+        for name in ("hypothesis", "path"):
+            if document[name] is None:
+                raise ContractError(f"analysis_ready_{name}_required", f"{name} is required")
         if snr is None or evidence["trigger"] is None:
             raise ContractError("analysis_ready_evidence_required", "SNR and trigger are required")
         for group in ("hpa", "momentum"):
@@ -147,43 +488,44 @@ def validate_wire_event_v1(document: dict) -> dict:
                         "developing HTF evidence is telemetry-only",
                         f"$.evidence.{group}",
                     )
-
     required_evidence = {
-        "SNR_REJECTION_READY": "rejection",
-        "SNR_BREAK_READY": "break",
-        "SETUP_INVALIDATED": "invalidation",
-        "THESIS_INVALIDATED": "invalidation",
-        "SETUP_EXPIRED": "expiry",
-        "ENTRY_WINDOW_OPEN": "entry_window",
+        "SNR_REJECTION_READY": "rejection", "SNR_BREAK_READY": "break",
+        "SETUP_INVALIDATED": "invalidation", "THESIS_INVALIDATED": "invalidation",
+        "SETUP_EXPIRED": "expiry", "ENTRY_WINDOW_OPEN": "entry_window",
         "ENTRY_WINDOW_CLOSED": "entry_window",
     }
-    field = required_evidence.get(document["event_type"])
-    if field and evidence[field] is None:
-        raise ContractError("event_evidence_required", f"{document['event_type']} requires {field}")
-    if evidence["entry_window"] is not None:
+    required = required_evidence.get(document["event_type"])
+    if required and evidence[required] is None:
+        raise ContractError("event_evidence_required", f"{document['event_type']} requires {required}")
+    if evidence["entry_window"] is not None and document["event_type"] in {"ENTRY_WINDOW_OPEN", "ENTRY_WINDOW_CLOSED"}:
         expected = "OPEN" if document["event_type"] == "ENTRY_WINDOW_OPEN" else "CLOSED"
-        if document["event_type"] in {"ENTRY_WINDOW_OPEN", "ENTRY_WINDOW_CLOSED"} and evidence["entry_window"]["transition"] != expected:
+        if evidence["entry_window"]["transition"] != expected:
             raise ContractError("entry_window_transition_mismatch", "transition does not match event type")
     if evidence["geometry"] is not None:
         _validate_geometry(evidence["geometry"], document["hypothesis"])
     return document
 
 
-def _normalized_semantic(value: Any) -> Any:
-    if isinstance(value, bool) or value is None or isinstance(value, str):
+def parse_wire_event_v1_bytes(raw_bytes: bytes) -> ParsedWireEventV1:
+    """Hash exact bounded bytes first, then strictly decode, parse, and shape-check."""
+    raw_hash = _bounded_raw_hash(raw_bytes)
+    parsed = _strict_json_object(raw_bytes)
+    validate_wire_event_v1_shape(parsed)
+    return ParsedWireEventV1(parsed, observed_raw_content_hash=raw_hash)
+
+
+def _normalized_semantic(value: Any, key: str | None = None) -> Any:
+    if isinstance(value, bool) or value is None:
         return value
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ContractError("non_finite_number", "semantic evidence must be finite")
-        decimal = Decimal(str(value))
-        rendered = format(decimal.normalize(), "f")
-        return "0" if rendered in {"-0", "-0.0"} else rendered
+    if isinstance(value, str):
+        return _normalized_utc_millis(value, f"$.semantic.{key}") if key in _SEMANTIC_TIMESTAMP_KEYS else value
+    if isinstance(value, (int, float, Decimal)):
+        rendered = canonical_json_bytes(value).decode("utf-8")
+        return rendered
     if isinstance(value, list):
         return [_normalized_semantic(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _normalized_semantic(value[key]) for key in sorted(value)}
+    if isinstance(value, Mapping):
+        return {name: _normalized_semantic(value[name], name) for name in sorted(value)}
     raise ContractError("semantic_value_type", f"unsupported value: {type(value).__name__}")
 
 
@@ -194,232 +536,277 @@ def _stable_setup_id(document: dict) -> str | None:
     if origin is None or snr is None or hypothesis is None:
         return None
     inputs = {
-        "symbol": document["symbol"],
-        "aoi_id": origin["aoi_id"],
-        "snr_identity": snr["identity"],
-        "hypothesis": hypothesis,
+        "symbol": document["symbol"], "aoi_id": origin["aoi_id"],
+        "snr_identity": snr["identity"], "hypothesis": hypothesis,
         "setup_origin": origin["origin_id"],
     }
     return "setup_" + hashlib.sha256(canonical_json_bytes(inputs)).hexdigest()[:32]
 
 
 def semantic_evidence_projection(document: dict, *, setup_id: str | None = None) -> dict:
-    """Return the exact metadata-insensitive evidence projection for V1 dedupe."""
-    validate_wire_event_v1(document)
+    """Return metadata-insensitive evidence with fixed millisecond UTC timestamps."""
+    validate_wire_event_v1_shape(document)
     evidence = document["evidence"]
     projection = {
         "projection_version": PROJECTION_VERSION,
         "setup_id": _stable_setup_id(document) if setup_id is None else setup_id,
-        "event_class": document["event_class"],
-        "event_type": document["event_type"],
-        "path": document["path"],
-        "hypothesis": document["hypothesis"],
+        "event_class": document["event_class"], "event_type": document["event_type"],
+        "path": document["path"], "hypothesis": document["hypothesis"],
         "snr": evidence["snr"],
         "hpa": sorted(evidence["hpa"], key=lambda item: _TIMEFRAME_ORDER[item["timeframe"]]),
         "momentum": sorted(evidence["momentum"], key=lambda item: _TIMEFRAME_ORDER[item["timeframe"]]),
-        "rejection": evidence["rejection"],
-        "break": evidence["break"],
-        "invalidation": evidence["invalidation"],
-        "expiry": evidence["expiry"],
-        "entry_window": evidence["entry_window"],
-        "trigger": evidence["trigger"],
+        "rejection": evidence["rejection"], "break": evidence["break"],
+        "invalidation": evidence["invalidation"], "expiry": evidence["expiry"],
+        "entry_window": evidence["entry_window"], "trigger": evidence["trigger"],
         "geometry": evidence["geometry"],
     }
-    # Top-level occurred_at is intentionally absent. Event-specific evidence
-    # time participates only inside the relevant trigger/transition object.
     return _normalized_semantic(projection)
 
 
-def canonicalize_wire_event_v1(
-    document: dict,
-    *,
-    raw_bytes: bytes,
-    receipt_id: str,
-    received_at: str,
-    transport_identity: str,
-    canonicalized_at: str,
-    replay_clock: str | None = None,
-    known_receipt_keys: AbstractSet[tuple[str, str]] = frozenset(),
-    known_semantic_hashes: AbstractSet[str] = frozenset(),
-    prior_canonical_event_ids: Iterable[str] = (),
-) -> dict:
-    """Build a trusted Canonical Event V1 from exact received bytes."""
-    validate_wire_event_v1(document)
-    if len(raw_bytes) > MAX_DOCUMENT_BYTES:
-        raise ContractError("raw_document_too_large", f"maximum is {MAX_DOCUMENT_BYTES} bytes")
-    parsed = _json_no_duplicate_keys(raw_bytes)
-    if parsed != document:
-        raise ContractError("raw_wire_mismatch", "raw bytes do not decode to the supplied wire event")
-    received_time = _strict_utc(received_at, "$.receipt.received_at")
-    canonicalized_time = _strict_utc(canonicalized_at, "$.audit.canonicalized_at")
-    if canonicalized_time < received_time:
-        raise ContractError("canonicalized_before_received", "canonicalized_at precedes received_at")
-    if replay_clock is not None:
-        _strict_utc(replay_clock, "$.audit.replay_clock")
+def validate_canonical_event_v1_shape(document: dict) -> CanonicalEventV1Document:
+    """Confirm canonical-document schema only; never confer trusted authority."""
+    validate_contract(PROJECT_A_CANONICAL_EVENT_V1, document)
+    return CanonicalEventV1Document(document)
 
-    content_hash = _sha256(canonical_json_bytes(document))
-    setup_id = _stable_setup_id(document)
-    projection = semantic_evidence_projection(document, setup_id=setup_id)
-    semantic_hash = _sha256(canonical_json_bytes(projection))
-    canonical_event_id = "cevt_" + content_hash.removeprefix("sha256:")
-    exact_duplicate = (transport_identity, content_hash) in known_receipt_keys
-    semantic_duplicate = semantic_hash in known_semantic_hashes
-    if exact_duplicate:
+
+def _identity_values(wire: dict) -> tuple[str, str | None, str, str, str]:
+    canonical_hash = _sha256(canonical_json_bytes(wire))
+    setup_id = _stable_setup_id(wire)
+    semantic_hash = _sha256(canonical_json_bytes(semantic_evidence_projection(wire, setup_id=setup_id)))
+    canonical_id = "cevt_" + canonical_hash.removeprefix("sha256:")
+    return canonical_hash, setup_id, semantic_hash, canonical_id, wire["schema_version"]
+
+
+def _derive_validation(wire: dict, setup_id: str | None, decision: DedupeDecision) -> dict:
+    if wire["event_class"] == "LIFECYCLE" and setup_id is None:
+        status, reasons = "REJECTED", [MISSING_CANONICAL_SETUP_IDENTITY]
+    elif decision.exact_receipt_duplicate:
         status, reasons = "DUPLICATE", ["EXACT_RECEIPT_DUPLICATE"]
-    elif semantic_duplicate:
+    elif decision.semantic_evidence_duplicate:
         status, reasons = "DUPLICATE", ["SEMANTIC_EVIDENCE_DUPLICATE"]
     else:
         status, reasons = "ACCEPTED", ["VALIDATED"]
-    actionable = status == "ACCEPTED"
+    accepted = status == "ACCEPTED"
+    return {
+        "status": status,
+        "reason_codes": reasons,
+        "state_mutation_allowed": accepted and wire["event_class"] == "LIFECYCLE" and setup_id is not None,
+        "dispatch_allowed": accepted and wire["event_class"] == "ANALYSIS_READY",
+    }
+
+
+def _build_canonical(
+    wire: dict,
+    context: TrustedReceiptContext,
+    decision: DedupeDecision,
+) -> dict:
+    canonical_hash, setup_id, semantic_hash, canonical_id, source_version = _identity_values(wire)
     canonical = {
-        "contract_family": "PROJECT_A_CANONICAL_EVENT",
-        "schema_version": "1.0",
-        "source_wire_version": document["schema_version"],
-        "wire_event": deepcopy(document),
+        "contract_family": "PROJECT_A_CANONICAL_EVENT", "schema_version": "1.0",
+        "source_wire_version": source_version, "wire_event": deepcopy(wire),
         "receipt": {
-            "receipt_id": receipt_id,
-            "received_at": received_at,
-            "transport_identity": transport_identity,
-            "raw_content_hash": _sha256(raw_bytes),
+            "receipt_id": context.receipt_id, "received_at": context.received_at,
+            "transport_identity": context.transport_identity,
+            "source_adapter_identity": context.source_adapter_identity,
+            "raw_content_hash": context.raw_content_hash,
         },
-        "canonical_event_id": canonical_event_id,
-        "canonical_content_hash": content_hash,
-        "semantic_evidence_hash": semantic_hash,
-        "setup_id": setup_id,
-        "correlation_id": document["correlation_id"],
-        "causation_id": document["causation_id"],
-        "validation": {
-            "status": status,
-            "reason_codes": reasons,
-            "state_mutation_allowed": actionable and document["event_class"] == "LIFECYCLE",
-            "dispatch_allowed": actionable and document["event_class"] == "ANALYSIS_READY",
-        },
+        "canonical_event_id": canonical_id, "canonical_content_hash": canonical_hash,
+        "semantic_evidence_hash": semantic_hash, "setup_id": setup_id,
+        "correlation_id": wire["correlation_id"], "causation_id": wire["causation_id"],
+        "validation": _derive_validation(wire, setup_id, decision),
         "dedupe": {
-            "exact_receipt_duplicate": exact_duplicate,
-            "semantic_evidence_duplicate": semantic_duplicate,
-            "prior_canonical_event_ids": list(prior_canonical_event_ids),
+            "exact_receipt_duplicate": decision.exact_receipt_duplicate,
+            "semantic_evidence_duplicate": decision.semantic_evidence_duplicate,
+            "prior_canonical_event_ids": list(decision.prior_canonical_event_ids),
         },
         "execution_profile": {
-            "symbol": document["symbol"],
-            "base_tf": document["base_tf"],
-            "mode": document["mode"],
-            "execution_environment": document["execution_environment"],
-            "live_execution": document["live_execution"],
-            "rr": 1.0,
+            "symbol": wire["symbol"], "base_tf": wire["base_tf"], "mode": wire["mode"],
+            "execution_environment": wire["execution_environment"],
+            "live_execution": wire["live_execution"], "rr": Decimal("1"),
         },
         "audit": {
-            "canonicalized_at": canonicalized_at,
+            "canonicalized_at": context.canonicalized_at,
             "validator_version": VALIDATOR_VERSION,
-            "receipt_provenance": "TRUSTED_INGRESS",
-            "replay_clock": replay_clock,
+            "receipt_provenance": context.receipt_provenance,
+            "immutable_raw_reference": context.immutable_raw_reference,
+            "replay_clock": context.replay_clock,
             "migration": None,
         },
     }
-    return validate_canonical_event_v1(canonical)
+    validate_canonical_event_v1_shape(canonical)
+    return canonical
 
 
-def validate_canonical_event_v1(document: dict) -> dict:
-    """Validate Canonical Event V1 and recompute every deterministic binding."""
-    validate_contract(PROJECT_A_CANONICAL_EVENT_V1, document)
-    wire = validate_wire_event_v1(document["wire_event"])
-    received_time = _strict_utc(document["receipt"]["received_at"], "$.receipt.received_at")
-    canonicalized_time = _strict_utc(document["audit"]["canonicalized_at"], "$.audit.canonicalized_at")
-    if canonicalized_time < received_time:
-        raise ContractError("canonicalized_before_received", "canonicalized_at precedes received_at")
-    if document["audit"]["replay_clock"] is not None:
-        _strict_utc(document["audit"]["replay_clock"], "$.audit.replay_clock")
+def _validate_trusted_context(context: TrustedReceiptContext) -> TrustedReceiptContext:
+    if not isinstance(context, TrustedReceiptContext) or context._authority_marker is not _TRUSTED_RUNTIME_MARKER:
+        raise ContractError("trusted_receipt_context_required", "caller dictionaries have no receipt authority")
+    return context
 
-    expected_content_hash = _sha256(canonical_json_bytes(wire))
-    expected_canonical_id = "cevt_" + expected_content_hash.removeprefix("sha256:")
-    expected_setup_id = _stable_setup_id(wire)
-    expected_semantic_hash = _sha256(
-        canonical_json_bytes(semantic_evidence_projection(wire, setup_id=expected_setup_id))
+
+def construct_trusted_canonical_event_v1(
+    raw_bytes: bytes,
+    trusted_receipt_context: TrustedReceiptContext,
+    dedupe_authority: DedupeAuthority,
+) -> TrustedCanonicalEventV1:
+    """Construct authority from the exact byte receipt, context, and durable dedupe."""
+    context = _validate_trusted_context(trusted_receipt_context)
+    authority = _require_dedupe_authority(dedupe_authority, context)
+    raw_hash = _bounded_raw_hash(raw_bytes)
+    if raw_hash != context.raw_content_hash:
+        raise ContractError("trusted_raw_receipt_mismatch", "bytes differ from trusted receipt context")
+    parsed = parse_wire_event_v1_bytes(raw_bytes)
+    wire = parsed.document
+    canonical_hash, _, semantic_hash, canonical_id, _ = _identity_values(wire)
+    decision = _dedupe_call(
+        authority.evaluate_and_record,
+        receipt_id=context.receipt_id,
+        transport_identity=context.transport_identity,
+        canonical_content_hash=canonical_hash,
+        semantic_evidence_hash=semantic_hash,
+        canonical_event_id=canonical_id,
     )
-    checks = {
-        "canonical_content_hash_mismatch": document["canonical_content_hash"] == expected_content_hash,
-        "canonical_event_id_mismatch": document["canonical_event_id"] == expected_canonical_id,
-        "setup_id_mismatch": document["setup_id"] == expected_setup_id,
-        "semantic_evidence_hash_mismatch": document["semantic_evidence_hash"] == expected_semantic_hash,
-        "correlation_id_mismatch": document["correlation_id"] == wire["correlation_id"],
-        "causation_id_mismatch": document["causation_id"] == wire["causation_id"],
-    }
-    for code, passed in checks.items():
-        if not passed:
-            raise ContractError(code, "canonical field does not match trusted recomputation")
+    return TrustedCanonicalEventV1(
+        _build_canonical(wire, context, decision), _TRUSTED_RUNTIME_MARKER
+    )
 
-    profile = document["execution_profile"]
-    for field in ("symbol", "base_tf", "mode", "execution_environment", "live_execution"):
-        if profile[field] != wire[field]:
-            raise ContractError("execution_profile_mismatch", f"{field} differs from wire event")
-    duplicate = document["dedupe"]["exact_receipt_duplicate"] or document["dedupe"]["semantic_evidence_duplicate"]
-    if duplicate != (document["validation"]["status"] == "DUPLICATE"):
-        raise ContractError("dedupe_status_mismatch", "dedupe flags and validation status disagree")
-    if duplicate and (document["validation"]["state_mutation_allowed"] or document["validation"]["dispatch_allowed"]):
-        raise ContractError("duplicate_side_effect", "duplicate events cannot mutate state or dispatch")
-    accepted = document["validation"]["status"] == "ACCEPTED"
-    expected_state_mutation = accepted and wire["event_class"] == "LIFECYCLE"
-    expected_dispatch = accepted and wire["event_class"] == "ANALYSIS_READY"
-    if document["validation"]["state_mutation_allowed"] != expected_state_mutation:
-        raise ContractError("state_mutation_binding", "state mutation does not match validated class")
-    if document["validation"]["dispatch_allowed"] != expected_dispatch:
-        raise ContractError("dispatch_binding", "dispatch does not match validated class")
-    return document
+
+def _assert_trusted_document_matches(expected: dict, actual: dict) -> None:
+    checks = [
+        ("receipt_id_binding", actual["receipt"]["receipt_id"] == expected["receipt"]["receipt_id"]),
+        ("received_at_binding", actual["receipt"]["received_at"] == expected["receipt"]["received_at"]),
+        ("transport_identity_binding", actual["receipt"]["transport_identity"] == expected["receipt"]["transport_identity"]),
+        ("source_adapter_identity_binding", actual["receipt"]["source_adapter_identity"] == expected["receipt"]["source_adapter_identity"]),
+        ("raw_content_hash_mismatch", actual["receipt"]["raw_content_hash"] == expected["receipt"]["raw_content_hash"]),
+        ("canonical_content_hash_mismatch", actual["canonical_content_hash"] == expected["canonical_content_hash"]),
+        ("semantic_evidence_hash_mismatch", actual["semantic_evidence_hash"] == expected["semantic_evidence_hash"]),
+        ("canonical_event_id_mismatch", actual["canonical_event_id"] == expected["canonical_event_id"]),
+        ("setup_id_mismatch", actual["setup_id"] == expected["setup_id"]),
+        ("correlation_id_mismatch", actual["correlation_id"] == expected["correlation_id"]),
+        ("causation_id_mismatch", actual["causation_id"] == expected["causation_id"]),
+        ("validation_authority_mismatch", actual["validation"] == expected["validation"]),
+        ("dedupe_authority_mismatch", actual["dedupe"] == expected["dedupe"]),
+        ("execution_profile_mismatch", actual["execution_profile"] == expected["execution_profile"]),
+        ("audit_authority_mismatch", actual["audit"] == expected["audit"]),
+        ("embedded_wire_mismatch", actual["wire_event"] == expected["wire_event"]),
+    ]
+    for code, passed in checks:
+        if not passed:
+            raise ContractError(code, "canonical document differs from trusted recomputation")
+    if canonical_json_bytes(actual) != canonical_json_bytes(expected):
+        raise ContractError("trusted_document_mismatch", "canonical document is not the trusted result")
+
+
+def verify_trusted_canonical_event_v1(
+    canonical_document: dict | CanonicalEventV1Document,
+    raw_bytes: bytes,
+    trusted_receipt_context: TrustedReceiptContext,
+    dedupe_authority: DedupeAuthority,
+) -> TrustedCanonicalEventV1:
+    """Independently bind raw bytes/context and replay the durable dedupe decision."""
+    context = _validate_trusted_context(trusted_receipt_context)
+    authority = _require_dedupe_authority(dedupe_authority, context)
+    actual = canonical_document.document if isinstance(canonical_document, CanonicalEventV1Document) else deepcopy(canonical_document)
+    validate_canonical_event_v1_shape(actual)
+    raw_hash = _bounded_raw_hash(raw_bytes)
+    if raw_hash != context.raw_content_hash:
+        raise ContractError("trusted_raw_receipt_mismatch", "bytes differ from trusted receipt context")
+    wire = parse_wire_event_v1_bytes(raw_bytes).document
+    canonical_hash, _, semantic_hash, canonical_id, _ = _identity_values(wire)
+    decision = _dedupe_call(
+        authority.decision_for,
+        receipt_id=context.receipt_id,
+        transport_identity=context.transport_identity,
+        canonical_content_hash=canonical_hash,
+        semantic_evidence_hash=semantic_hash,
+        canonical_event_id=canonical_id,
+    )
+    expected = _build_canonical(wire, context, decision)
+    _assert_trusted_document_matches(expected, actual)
+    return TrustedCanonicalEventV1(expected, _TRUSTED_RUNTIME_MARKER)
+
+
+def canonicalize_wire_event_v1(*args, **kwargs):
+    """Disabled compatibility name: a caller mapping can never mint authority."""
+    raise ContractError(
+        "mapping_constructor_disabled",
+        "use construct_trusted_canonical_event_v1 with exact bytes and trusted context",
+    )
+
+
+def validate_wire_event_v1(document: dict) -> dict:
+    """Compatibility alias for shape-only validation; it grants no authority."""
+    return validate_wire_event_v1_shape(document)
+
+
+def validate_canonical_event_v1(document: dict) -> CanonicalEventV1Document:
+    """Compatibility alias for shape-only validation; use trusted verification."""
+    return validate_canonical_event_v1_shape(document)
 
 
 def validate_legacy_event_v0_2(document: dict) -> dict:
-    """Call the frozen Event 0.2 validator without changing or enriching it."""
     return validate_contract(EVENT_SCHEMA_V0_2, document)
 
 
-def _legacy_receipt(receipt_metadata: dict | None) -> tuple[str, str | None]:
-    if receipt_metadata is None:
-        return "LEGACY_UNVERIFIED", None
-    if set(receipt_metadata) != {"receipt_id", "received_at", "provenance"}:
-        raise ContractError("legacy_receipt_shape", "receipt metadata fields are exact")
-    if receipt_metadata["provenance"] != "LEGACY_TRUSTED":
-        raise ContractError("legacy_receipt_provenance", "trusted legacy provenance is required")
-    if not re.fullmatch(r"rcpt_[A-Za-z0-9._:-]{8,120}", receipt_metadata["receipt_id"]):
-        raise ContractError("legacy_receipt_id", "invalid receipt_id")
-    _strict_utc(receipt_metadata["received_at"], "$.receipt_metadata.received_at")
-    return "LEGACY_TRUSTED", receipt_metadata["received_at"]
-
-
-def read_project_a_event(document: dict, *, legacy_receipt_metadata: dict | None = None) -> dict:
-    """Select exactly one registered event reader and fail closed on ambiguity."""
+def read_project_a_event(
+    document: dict,
+    *,
+    raw_bytes: bytes | None = None,
+    trusted_receipt_context: TrustedReceiptContext | None = None,
+    dedupe_authority: DedupeAuthority | None = None,
+    legacy_receipt_metadata: dict | None = None,
+) -> dict:
+    """Version-select shape readers; trusted canonical status needs all authorities."""
     if not isinstance(document, dict):
         raise ContractError("document_type", "document must be a JSON object")
-    version = document.get("schema_version")
-    family = document.get("contract_family")
+    if legacy_receipt_metadata is not None:
+        raise ContractError(
+            "legacy_trusted_migration_disabled",
+            "caller metadata cannot establish LEGACY_TRUSTED; no immutable adapter exists",
+        )
+    version, family = document.get("schema_version"), document.get("contract_family")
     if version == "0.2" and family is None:
         validate_legacy_event_v0_2(document)
-        provenance, trusted_received_at = _legacy_receipt(legacy_receipt_metadata)
         unsupported = document["event_type"] in _UNSUPPORTED_V02_LIFECYCLE
-        lifecycle_mutation = (
-            document["event_type"] == "SETUP_INVALIDATED"
-            and document["disposition"]["status"] == "STRUCTURAL_BREAK"
-        ) or (
-            document["event_type"] == "SETUP_EXPIRED"
-            and document["disposition"]["status"] == "EXPIRED"
-        )
         return {
             "contract": EVENT_SCHEMA_V0_2,
-            "status": "UNSUPPORTED" if unsupported else "ACCEPTED",
-            "reason_code": UNSUPPORTED_LIFECYCLE_V02 if unsupported else "LEGACY_V02_VALIDATED",
-            "state_mutation_allowed": lifecycle_mutation and not unsupported,
-            "dispatch_allowed": document["event_class"] == "ANALYSIS_READY" and not unsupported,
-            "receipt_provenance": provenance,
-            "trusted_received_at": trusted_received_at,
+            "status": "UNSUPPORTED" if unsupported else "SHAPE_VALID",
+            "reason_code": UNSUPPORTED_LIFECYCLE_V02 if unsupported else "LEGACY_V02_UNVERIFIED",
+            "state_mutation_allowed": False,
+            "dispatch_allowed": False,
+            "receipt_provenance": "LEGACY_UNVERIFIED",
+            "trusted_received_at": None,
             "legacy_declared_received_at": document["received_at"],
             "document": document,
         }
     if version == "1.0" and family == "PROJECT_A_WIRE_EVENT":
-        if legacy_receipt_metadata is not None:
-            raise ContractError("receipt_metadata_wrong_family", "legacy receipt metadata is V0.2-only")
-        validate_wire_event_v1(document)
-        return {"contract": PROJECT_A_WIRE_EVENT_V1, "status": "ACCEPTED", "document": document}
+        if any(value is not None for value in (raw_bytes, trusted_receipt_context, dedupe_authority)):
+            raise ContractError("wire_reader_authority_forbidden", "Wire shape reader cannot grant authority")
+        validate_wire_event_v1_shape(document)
+        return {
+            "contract": PROJECT_A_WIRE_EVENT_V1,
+            "status": "SHAPE_VALID",
+            "authority": "NONE",
+            "document": ParsedWireEventV1(document),
+        }
     if version == "1.0" and family == "PROJECT_A_CANONICAL_EVENT":
-        if legacy_receipt_metadata is not None:
-            raise ContractError("receipt_metadata_wrong_family", "legacy receipt metadata is V0.2-only")
-        validate_canonical_event_v1(document)
-        return {"contract": PROJECT_A_CANONICAL_EVENT_V1, "status": document["validation"]["status"], "document": document}
+        supplied = [raw_bytes is not None, trusted_receipt_context is not None, dedupe_authority is not None]
+        if any(supplied) and not all(supplied):
+            raise ContractError("trusted_verification_context_incomplete", "raw bytes, receipt context, and dedupe authority are all required")
+        if all(supplied):
+            trusted = verify_trusted_canonical_event_v1(
+                document, raw_bytes, trusted_receipt_context, dedupe_authority
+            )
+            return {
+                "contract": PROJECT_A_CANONICAL_EVENT_V1,
+                "status": trusted["validation"]["status"],
+                "authority": "TRUSTED_VERIFIED",
+                "document": trusted,
+            }
+        shaped = validate_canonical_event_v1_shape(document)
+        return {
+            "contract": PROJECT_A_CANONICAL_EVENT_V1,
+            "status": "SHAPE_VALID",
+            "authority": "NONE",
+            "document": shaped,
+        }
     raise ContractError("unknown_event_contract", "unknown or ambiguous event family/version")

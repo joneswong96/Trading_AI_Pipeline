@@ -103,7 +103,7 @@
         "entry_window": null,
         "geometry": {"direction": "LONG", "entry": 2416.50, "sl": 2414.50, "tp": 2418.50, "rr": 1}
       },
-      "extensions": {"fixture_note": "noise-only", "retry_label": "ignored"}
+      "extensions": {"fixture_note": "noise-only", "optional_5s_arrow": "UP"}
     },
     "rejection_new_reaction": {
       "contract_family": "PROJECT_A_WIRE_EVENT",
@@ -164,11 +164,11 @@
     }
   },
   "hash_vectors": {
-    "minimal_valid": {"canonical_content_hash": "sha256:2ac48df498a8131e4c5b3eec71ed981998547da00a65cc7c660e01c3228fa5ed", "semantic_evidence_hash": "sha256:3bf0b900cbb929915a79eff935ea3e25a4abf7e2151130e043819bd7b114eb29"},
-    "rejection_ready": {"canonical_content_hash": "sha256:bd58e4395c0b3d04805cf3ed24ed49198767354dc74998dacc23db4e372d452e", "semantic_evidence_hash": "sha256:b5eb1c7b0138f3c8c76efcad33e69705d150d99d65f0416e1b311664cb5bf008"},
-    "strong_break": {"canonical_content_hash": "sha256:ec9f1ce542ac816427f73d17fccb65edb5d518d56b849ad3924ad0cc7fb7e792", "semantic_evidence_hash": "sha256:b237daeda20480a9fd7c847f2a5da4d7961cfb1d9e7db52211ac128211806431"},
-    "setup_invalidation": {"canonical_content_hash": "sha256:88c712cf07c3117f6d6cabe207892e6cc2f6533ce3ac62e89a0a41fb2ce540cc", "semantic_evidence_hash": "sha256:68e9dbc3e641f1eda45d404ab55595d22350af259343ae7f6ef270d2ef55e4f5"},
-    "setup_expiry": {"canonical_content_hash": "sha256:6851028ef7f5a3a8dd6be13d7b604bdf23210ef9dffc25cd049b4f87a14353a6", "semantic_evidence_hash": "sha256:bfad65a214dee7e5d6915a090c8e1f406dfb6fedf1adb42023ce59978276f6dc"}
+    "minimal_valid": {"canonical_content_hash": "sha256:2ac48df498a8131e4c5b3eec71ed981998547da00a65cc7c660e01c3228fa5ed", "semantic_evidence_hash": "sha256:bfd057455954bacfa6de552fbca567296b0a37ae77b5590c678034660ceb8f50"},
+    "rejection_ready": {"canonical_content_hash": "sha256:67c3556eddc3222572af93986361ba1db1c41ef1db168d863d3d1f55f94abd38", "semantic_evidence_hash": "sha256:b9092c1e82e0bda8f83aef2bad0c566a8adc658958410c40403636bd93ed2517"},
+    "strong_break": {"canonical_content_hash": "sha256:d9f64bf97e5c124f85a31499461ca990bebb7dd1501cf85c31f7ad8e72a55509", "semantic_evidence_hash": "sha256:3d71f434a8a07468576f905b459b86df28cb486d11a2efc7f65607b5375ec2a1"},
+    "setup_invalidation": {"canonical_content_hash": "sha256:f4aa39038cd82121e56400da8ab50a29f0dc855e32253b6942c2416f649397b8", "semantic_evidence_hash": "sha256:492354bbd9a3feaab8350d1268b6c9868ae9d615093bbf0bc3a3ae19df950a87"},
+    "setup_expiry": {"canonical_content_hash": "sha256:cb83fd8dde08d1bab1d60862270984991b7b8b42c33e84bfda2e4212ed001e87", "semantic_evidence_hash": "sha256:f76a75b20eea006a5b3d2ca11c1a17524de0d2dd78d895f105a30505b1811703"}
   },
   "negative_vectors": [
     {"name": "invalid_symbol", "base": "minimal_valid", "set": {"symbol": "EURUSD"}, "error_code": "schema_const"},
@@ -180,7 +180,7 @@
     {"name": "producer_canonical_hash", "base": "minimal_valid", "set": {"canonical_content_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "error_code": "schema_additionalProperties"},
     {"name": "nan", "base": "rejection_ready", "special": "nan_trigger_price", "error_code": "serialization"},
     {"name": "infinity", "base": "rejection_ready", "special": "infinity_trigger_price", "error_code": "serialization"},
-    {"name": "oversized_extension", "base": "minimal_valid", "special": "oversized_extension", "error_code": "schema_maxLength"},
+    {"name": "oversized_extension", "base": "minimal_valid", "special": "oversized_extension", "error_code": "schema_additionalProperties"},
     {"name": "unknown_version", "base": "minimal_valid", "set": {"schema_version": "2.0"}, "error_code": "unknown_event_contract"},
     {"name": "ambiguous_v1", "base": "minimal_valid", "remove": "contract_family", "error_code": "unknown_event_contract"}
   ]

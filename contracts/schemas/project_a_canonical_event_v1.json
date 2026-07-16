@@ -12,11 +12,12 @@
     "wire_event": {"$ref": "urn:project-a:PROJECT_A_WIRE_EVENT_V1"},
     "receipt": {
       "type": "object", "additionalProperties": false,
-      "required": ["receipt_id", "received_at", "transport_identity", "raw_content_hash"],
+      "required": ["receipt_id", "received_at", "transport_identity", "source_adapter_identity", "raw_content_hash"],
       "properties": {
         "receipt_id": {"type": "string", "pattern": "^rcpt_[A-Za-z0-9._:-]{8,120}$"},
         "received_at": {"$ref": "#/$defs/utc"},
         "transport_identity": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{2,119}$"},
+        "source_adapter_identity": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{2,119}$"},
         "raw_content_hash": {"$ref": "#/$defs/hash"}
       }
     },
@@ -56,11 +57,12 @@
     },
     "audit": {
       "type": "object", "additionalProperties": false,
-      "required": ["canonicalized_at", "validator_version", "receipt_provenance", "replay_clock", "migration"],
+      "required": ["canonicalized_at", "validator_version", "receipt_provenance", "immutable_raw_reference", "replay_clock", "migration"],
       "properties": {
         "canonicalized_at": {"$ref": "#/$defs/utc"},
-        "validator_version": {"const": "project-a-event-v1/1.0"},
-        "receipt_provenance": {"type": "string", "enum": ["TRUSTED_INGRESS", "LEGACY_TRUSTED", "LEGACY_UNVERIFIED"]},
+        "validator_version": {"const": "project-a-event-v1/1.1"},
+        "receipt_provenance": {"const": "TRUSTED_INGRESS"},
+        "immutable_raw_reference": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{2,119}$"},
         "replay_clock": {"$ref": "#/$defs/nullableUtc"},
         "migration": {
           "anyOf": [

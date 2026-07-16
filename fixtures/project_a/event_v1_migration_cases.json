@@ -7,19 +7,13 @@
       "name": "valid_v02_legacy_read",
       "source": "frozen:event_cases.json#accepted_alert.payload",
       "receipt_metadata": null,
-      "expected": {"contract": "EVENT_SCHEMA_V0_2", "status": "ACCEPTED", "receipt_provenance": "LEGACY_UNVERIFIED", "trusted_received_at": null}
-    },
-    {
-      "name": "v02_with_trustworthy_receipt_metadata",
-      "source": "frozen:event_cases.json#accepted_alert.payload",
-      "receipt_metadata": {"receipt_id": "rcpt_legacy_20260716_0001", "received_at": "2026-07-16T00:00:01.250Z", "provenance": "LEGACY_TRUSTED"},
-      "expected": {"contract": "EVENT_SCHEMA_V0_2", "status": "ACCEPTED", "receipt_provenance": "LEGACY_TRUSTED", "trusted_received_at": "2026-07-16T00:00:01.250Z"}
+      "expected": {"contract": "EVENT_SCHEMA_V0_2", "status": "SHAPE_VALID", "receipt_provenance": "LEGACY_UNVERIFIED", "trusted_received_at": null}
     },
     {
       "name": "v02_without_trustworthy_receipt_provenance",
       "source": "frozen:event_cases.json#accepted_alert.payload",
       "receipt_metadata": null,
-      "expected": {"contract": "EVENT_SCHEMA_V0_2", "status": "ACCEPTED", "receipt_provenance": "LEGACY_UNVERIFIED", "trusted_received_at": null, "legacy_declared_received_at": "2026-07-16T00:00:01Z"}
+      "expected": {"contract": "EVENT_SCHEMA_V0_2", "status": "SHAPE_VALID", "receipt_provenance": "LEGACY_UNVERIFIED", "trusted_received_at": null, "legacy_declared_received_at": "2026-07-16T00:00:01Z"}
     },
     {
       "name": "wire_v1_to_canonical_v1",
@@ -52,7 +46,7 @@
       "name": "unsupported_v02_lifecycle_retained",
       "source": "frozen:event_cases.json#structural_break.payload",
       "mutate": {"event_type": "ENTRY_WINDOW_OPEN", "disposition": {"status": "INVALID", "reason_code": "UNSUPPORTED_TRANSITION", "detail": "V0.2 cannot apply entry-window transitions."}},
-      "receipt_metadata": {"receipt_id": "rcpt_legacy_20260716_0003", "received_at": "2026-07-16T00:02:01.500Z", "provenance": "LEGACY_TRUSTED"},
+      "receipt_metadata": null,
       "expected": {"contract": "EVENT_SCHEMA_V0_2", "status": "UNSUPPORTED", "reason_code": "UNSUPPORTED_LIFECYCLE_V02", "state_mutation_allowed": false, "dispatch_allowed": false}
     }
   ]

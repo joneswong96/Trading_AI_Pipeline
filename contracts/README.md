@@ -24,12 +24,15 @@ their writers are disabled. Changes require the process in `CHANGE_REQUEST.md`.
 - Timeframes use canonical compact values (`5s`, `1m`, `4h`, `1d`, etc.). V1
   analysis requests require a `1m` base timeframe.
 - Top-level and defined nested objects use `additionalProperties: false`.
-  `EVENT_SCHEMA_V0_2.payload` is the only extension bag; readers must ignore
-  unknown payload keys and must not promote them into decision authority.
+  Event V1 diagnostics/extensions are closed allowlists of benign, typed,
+  non-authoritative fields. Reserved control concepts are rejected in keys and
+  string values. `EVENT_SCHEMA_V0_2.payload` remains frozen and untrusted.
 - Documents are limited to 256 KiB. Secret-like keys must be absent, empty, or
   `REDACTED`. Raw payload references belong in protected storage, not contracts.
 - Deterministic serialization is UTF-8 JSON with keys sorted, no insignificant
-  whitespace, finite numbers only, and no Unicode escaping requirement. Use
+  whitespace, finite normalized base-10 numbers, and no Unicode normalization.
+  Numeric equivalents (`1`, `1.0`, `1e0`, negative zero) serialize identically.
+  This Project A policy is deliberately not represented as RFC 8785. Use
   `contracts.canonical_json` for hashes and fixture comparisons.
 - Validation rejects before persistence or downstream calls. Stable error codes
   distinguish structural schema errors from semantic hard-gate failures.
@@ -42,16 +45,36 @@ their writers are disabled. Changes require the process in `CHANGE_REQUEST.md`.
 
 Wire Event 1.0 contains only producer-known evidence and never accepts trusted
 receipt, canonical identity/hash, validation, retry, dead-letter, or ingest audit
-fields. Canonical Event 1.0 binds an exact raw receipt to a validated Wire event
-and trusted Python-generated receipt, canonical identity/content hash, semantic
-evidence hash, validation, dedupe, execution profile, and audit fields. Both
-readers are registered; no V1 writer or runtime endpoint is enabled.
+fields. `validate_*_shape` and `parse_wire_event_v1_bytes` produce only
+non-authoritative document wrappers. A canonical JSON document that passes its
+schema remains untrusted.
+
+`construct_trusted_canonical_event_v1` alone starts from exact bounded bytes,
+binds an internal `TrustedReceiptContext`, parses the same bytes, recomputes all
+identity/permission fields, and requires a `DedupeAuthority` decision.
+`verify_trusted_canonical_event_v1` repeats those bindings against the durable
+recorded decision. The result is a runtime-only `TrustedCanonicalEventV1`; there
+is no forgeable JSON `trusted` flag. The generic reader returns canonical input
+as `SHAPE_VALID` unless all trusted verification inputs are supplied.
+
+Receipt transport identity means a stable provider delivery/idempotency key,
+not a connection, process, random attempt, machine, or local-path identity. An
+offline in-memory dedupe implementation exists only for tests/replay; a runtime
+adapter must be durable and unavailability fails closed. Every receipt keeps a
+unique receipt ID and immutable raw reference even when duplicate suppression
+prevents dispatch.
 
 `canonical_json` is the single deterministic serializer: UTF-8, sorted object
-keys (including extension bags), compact `,`/`:` separators, array order
-preserved, lowercase JSON booleans/null, no ASCII escaping, finite numbers only,
-and Python's base-10 integer/shortest round-trip float representation. Semantic
-hashing separately normalizes numbers to canonical decimal strings.
+keys, compact `,`/`:` separators, array order preserved, lowercase JSON
+booleans/null, no ASCII requirement, no NFC normalization, and finite normalized
+base-10 numbers. Trusted byte parsing uses `Decimal`; unsupported/non-finite
+values reject. Semantic evidence additionally normalizes every included time to
+`YYYY-MM-DDTHH:MM:SS.mmmZ`; offsets, missing zones, leap seconds, invalid dates,
+and more than millisecond precision reject.
+
+Ordinary Event 0.2 reads are always `LEGACY_UNVERIFIED`, non-dispatching, and
+non-mutating. Caller metadata cannot establish `LEGACY_TRUSTED`. No trusted
+legacy migration API exists until an immutable stored-receipt adapter is built.
 
 ### Event 0.2
 
