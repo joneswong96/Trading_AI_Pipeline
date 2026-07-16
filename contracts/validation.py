@@ -25,6 +25,9 @@ from .registry import (
 )
 
 MAX_DOCUMENT_BYTES = 262_144
+MAX_CANONICAL_SIGNIFICANT_DIGITS = 64
+MAX_CANONICAL_ABS_EXPONENT = 10_000
+MAX_CANONICAL_NUMBER_CHARS = 2_048
 _SENSITIVE_KEYS = {"api_key", "apikey", "password", "secret", "token", "private_key"}
 
 
@@ -64,17 +67,58 @@ def canonical_json(document: Any) -> str:
         if isinstance(value, str):
             return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         if isinstance(value, int):
-            return str(value)
+            if value and abs(value).bit_length() > 220:
+                raise ContractError(
+                    "canonical_number_significant_digits",
+                    f"maximum is {MAX_CANONICAL_SIGNIFICANT_DIGITS}",
+                )
+            rendered = str(value)
+            if len(rendered.removeprefix("-")) > MAX_CANONICAL_SIGNIFICANT_DIGITS:
+                raise ContractError(
+                    "canonical_number_significant_digits",
+                    f"maximum is {MAX_CANONICAL_SIGNIFICANT_DIGITS}",
+                )
+            return rendered
         if isinstance(value, (float, Decimal)):
             decimal = Decimal(str(value)) if isinstance(value, float) else value
             if not decimal.is_finite():
-                raise ValueError("non-finite numbers are not canonicalizable")
+                raise ContractError("non_finite_number", "number must be finite")
             if decimal.is_zero():
                 return "0"
-            normalized = decimal.normalize()
-            rendered = format(normalized, "f")
+            sign, digits, exponent = decimal.as_tuple()
+            if len(digits) > MAX_CANONICAL_SIGNIFICANT_DIGITS:
+                raise ContractError(
+                    "canonical_number_significant_digits",
+                    f"maximum is {MAX_CANONICAL_SIGNIFICANT_DIGITS}",
+                )
+            adjusted = exponent + len(digits) - 1
+            if abs(exponent) > MAX_CANONICAL_ABS_EXPONENT or abs(adjusted) > MAX_CANONICAL_ABS_EXPONENT:
+                raise ContractError(
+                    "canonical_number_exponent",
+                    f"absolute exponent/adjusted exponent maximum is {MAX_CANONICAL_ABS_EXPONENT}",
+                )
+            if adjusted >= 0 and exponent < 0:
+                estimated_length = sign + adjusted + 1 + 1 + (-exponent)
+            elif adjusted >= 0:
+                estimated_length = sign + adjusted + 1
+            else:
+                estimated_length = sign + 2 + (-adjusted - 1) + len(digits)
+            if estimated_length > MAX_CANONICAL_NUMBER_CHARS:
+                raise ContractError(
+                    "canonical_number_rendered_length",
+                    f"maximum is {MAX_CANONICAL_NUMBER_CHARS} characters",
+                )
+            # Decimal.normalize() applies the ambient decimal context and can
+            # silently round values with more than its default 28 digits.
+            # Fixed formatting is exact and is safe after the bounds above.
+            rendered = format(decimal, "f")
             if "." in rendered:
                 rendered = rendered.rstrip("0").rstrip(".")
+            if len(rendered) > MAX_CANONICAL_NUMBER_CHARS:
+                raise ContractError(
+                    "canonical_number_rendered_length",
+                    f"maximum is {MAX_CANONICAL_NUMBER_CHARS} characters",
+                )
             return rendered
         if isinstance(value, Mapping):
             if not all(isinstance(key, str) for key in value):
@@ -109,6 +153,8 @@ def validate_contract(contract: str, document: dict) -> dict:
         raise ContractError("document_type", "document must be a JSON object")
     try:
         encoded = canonical_json_bytes(document)
+    except ContractError:
+        raise
     except (TypeError, ValueError) as exc:
         raise ContractError("serialization", str(exc)) from exc
     if len(encoded) > MAX_DOCUMENT_BYTES:

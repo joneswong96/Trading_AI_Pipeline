@@ -32,6 +32,9 @@ their writers are disabled. Changes require the process in `CHANGE_REQUEST.md`.
 - Deterministic serialization is UTF-8 JSON with keys sorted, no insignificant
   whitespace, finite normalized base-10 numbers, and no Unicode normalization.
   Numeric equivalents (`1`, `1.0`, `1e0`, negative zero) serialize identically.
+  Before fixed-form rendering, numbers are limited to 64 significant digits,
+  absolute exponent and adjusted exponent 10,000, and 2,048 rendered characters.
+  Wire schemas impose their own tighter numeric magnitudes where applicable.
   This Project A policy is deliberately not represented as RFC 8785. Use
   `contracts.canonical_json` for hashes and fixture comparisons.
 - Validation rejects before persistence or downstream calls. Stable error codes
@@ -49,18 +52,37 @@ fields. `validate_*_shape` and `parse_wire_event_v1_bytes` produce only
 non-authoritative document wrappers. A canonical JSON document that passes its
 schema remains untrusted.
 
-`construct_trusted_canonical_event_v1` alone starts from exact bounded bytes,
-binds an internal `TrustedReceiptContext`, parses the same bytes, recomputes all
-identity/permission fields, and requires a `DedupeAuthority` decision.
-`verify_trusted_canonical_event_v1` repeats those bindings against the durable
-recorded decision. The result is a runtime-only `TrustedCanonicalEventV1`; there
-is no forgeable JSON `trusted` flag. The generic reader returns canonical input
-as `SHAPE_VALID` unless all trusted verification inputs are supplied.
+`process_wire_event_v1_receipt` starts from exact bounded bytes, an internal
+ingress-issued receipt context, and one `DedupeAuthority` transaction. Its
+`ReceiptProcessingResultV1` is data only and never grants an action. Invalid
+lifecycle identity is retained as an auditable `REJECTED` receipt with no
+Canonical Event. Receipt record, exact reservation, semantic reservation,
+decision persistence, and eligibility are one commit boundary; failure or an
+unknown commit outcome returns a stable fail-closed result.
+
+`verify_and_authorize_canonical_event_v1` is required immediately at every
+state mutation, dispatch, audit acceptance, outbox creation, downstream handoff,
+or authority-relevant replay release. It recomputes every trusted field from the
+exact raw bytes, receipt context, current open committed transaction, and
+intended action. Its fresh `CanonicalVerificationResultV1` must be consumed once
+by that same transaction. Parsed, canonical, processing, and verification types
+are data/result surfaces: class identity, `isinstance`, internal-looking fields,
+copy, pickle, subclassing, or a caller's `authority=true` never prove authority.
+The generic reader always returns V1 inputs as `SHAPE_VALID / authority=NONE`.
+
+Replay receipt issuance lives only in the private `_trusted_ingress` module and
+is absent from ordinary exports. There is no production issuer. Python module
+privacy is not a cryptographic boundary and malicious code in the same process
+is explicitly outside the isolation claim; production adapters will require
+process/security isolation. The enforced API safety property is that an ordinary
+consumer cannot act without fresh exact-byte, context-, transaction-, and
+action-bound verification.
 
 Receipt transport identity means a stable provider delivery/idempotency key,
 not a connection, process, random attempt, machine, or local-path identity. An
 offline in-memory dedupe implementation exists only for tests/replay; a runtime
-adapter must be durable and unavailability fails closed. Every receipt keeps a
+adapter must be durable and unavailability, invalid adapter results, transaction
+failure, and partial/unknown commits fail closed. Every receipt keeps a
 unique receipt ID and immutable raw reference even when duplicate suppression
 prevents dispatch.
 

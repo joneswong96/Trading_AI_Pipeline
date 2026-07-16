@@ -178,8 +178,8 @@
     {"name": "missing_occurred_at", "base": "minimal_valid", "remove": "occurred_at", "error_code": "schema_required"},
     {"name": "producer_received_at", "base": "minimal_valid", "set": {"received_at": "2026-07-16T01:00:01Z"}, "error_code": "schema_additionalProperties"},
     {"name": "producer_canonical_hash", "base": "minimal_valid", "set": {"canonical_content_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "error_code": "schema_additionalProperties"},
-    {"name": "nan", "base": "rejection_ready", "special": "nan_trigger_price", "error_code": "serialization"},
-    {"name": "infinity", "base": "rejection_ready", "special": "infinity_trigger_price", "error_code": "serialization"},
+    {"name": "nan", "base": "rejection_ready", "special": "nan_trigger_price", "error_code": "non_finite_number"},
+    {"name": "infinity", "base": "rejection_ready", "special": "infinity_trigger_price", "error_code": "non_finite_number"},
     {"name": "oversized_extension", "base": "minimal_valid", "special": "oversized_extension", "error_code": "schema_additionalProperties"},
     {"name": "unknown_version", "base": "minimal_valid", "set": {"schema_version": "2.0"}, "error_code": "unknown_event_contract"},
     {"name": "ambiguous_v1", "base": "minimal_valid", "remove": "contract_family", "error_code": "unknown_event_contract"}

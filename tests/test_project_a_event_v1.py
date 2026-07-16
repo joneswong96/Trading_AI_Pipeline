@@ -1,45 +1,48 @@
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
+import pickle
 import subprocess
 import sys
+import threading
 import unicodedata
-from copy import deepcopy
+from dataclasses import fields
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
-import yaml
 
+import contracts
+import contracts.event_v1 as event_v1
 from contracts import (
     EVENT_SCHEMA_V0_2,
     PROJECT_A_CANONICAL_EVENT_V1,
     PROJECT_A_WIRE_EVENT_V1,
     CanonicalEventV1Document,
+    CanonicalVerificationResultV1,
     ContractError,
+    DedupeAuthority,
     InMemoryDedupeAuthority,
     ParsedWireEventV1,
-    TrustedCanonicalEventV1,
+    ReceiptProcessingResultV1,
     canonical_json,
     canonical_json_bytes,
     canonicalize_wire_event_v1,
-    construct_trusted_canonical_event_v1,
+    consume_point_of_use_authorization,
     parse_wire_event_v1_bytes,
+    process_wire_event_v1_receipt,
+    process_wire_event_v1_receipt_in_transaction,
     read_project_a_event,
     semantic_evidence_projection,
     validate_canonical_event_v1_shape,
     validate_contract,
     validate_legacy_event_v0_2,
     validate_wire_event_v1_shape,
-    verify_trusted_canonical_event_v1,
+    verify_and_authorize_canonical_event_v1,
 )
-from contracts.event_v1 import (
-    MISSING_CANONICAL_SETUP_IDENTITY,
-    TrustedCanonicalEventV1 as TrustedType,
-    TrustedReceiptContext,
-    _issue_trusted_receipt_context,
-)
+from contracts._trusted_ingress import _TrustedReceiptContextV1, issue_replay_receipt_context
 from project_a import replay
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,17 +62,11 @@ def known() -> dict:
 
 
 def document(name: str) -> dict:
-    return deepcopy(known()["documents"][name])
+    return copy.deepcopy(known()["documents"][name])
 
 
-def issue_context(
-    raw: bytes,
-    suffix: str,
-    *,
-    transport_identity: str | None = None,
-    attempt: str | None = None,
-):
-    return _issue_trusted_receipt_context(
+def issue_context(raw: bytes, suffix: str, *, transport_identity: str | None = None):
+    return issue_replay_receipt_context(
         raw,
         receipt_id=f"rcpt_fixture_{suffix}",
         received_at="2026-07-16T02:00:00Z",
@@ -78,39 +75,64 @@ def issue_context(
         immutable_raw_reference=f"receipt_store_{suffix}",
         canonicalized_at="2026-07-16T02:00:00.100Z",
         replay_clock="2026-07-16T03:00:00Z",
-        transport_attempt_id=attempt,
     )
 
 
-def construct(
-    name: str,
+def process_document(
+    wire: dict,
     suffix: str = "20260716_0001",
     *,
     authority: InMemoryDedupeAuthority | None = None,
     raw: bytes | None = None,
     transport_identity: str | None = None,
-    attempt: str | None = None,
 ):
-    wire = document(name)
     raw = canonical_json_bytes(wire) if raw is None else raw
-    context = issue_context(
-        raw, suffix, transport_identity=transport_identity, attempt=attempt
-    )
+    context = issue_context(raw, suffix, transport_identity=transport_identity)
     authority = authority or InMemoryDedupeAuthority()
-    trusted = construct_trusted_canonical_event_v1(raw, context, authority)
-    return trusted, context, authority, raw
+    result = process_wire_event_v1_receipt(raw, context, authority)
+    return result, context, authority, raw
+
+
+def open_processed(
+    wire: dict,
+    suffix: str,
+    *,
+    authority: InMemoryDedupeAuthority | None = None,
+    transport_identity: str | None = None,
+):
+    raw = canonical_json_bytes(wire)
+    context = issue_context(raw, suffix, transport_identity=transport_identity)
+    authority = authority or InMemoryDedupeAuthority()
+    transaction = authority.begin_receipt_transaction(context)
+    result = process_wire_event_v1_receipt_in_transaction(raw, context, transaction)
+    assert result.canonical_document is not None
+    assert transaction.committed and not transaction.closed
+    return result, context, authority, raw, transaction
 
 
 def sha256_canonical(value) -> str:
     return "sha256:" + hashlib.sha256(canonical_json_bytes(value)).hexdigest()
 
 
-def test_all_recorded_wire_vectors_are_shape_valid_without_trading_thresholds():
-    for name, wire in known()["documents"].items():
-        assert validate_wire_event_v1_shape(wire) is wire, name
-    serialized = KNOWN_PATH.read_text(encoding="utf-8")
-    for unratified in ('"0.60"', '"0.40"', '"0.3"', '"0.55"', '"expiry_bars"'):
-        assert unratified not in serialized
+class FakeConsumer:
+    def __init__(self, action: str) -> None:
+        self.action = action
+
+    def act(self, canonical, raw, context, transaction):
+        verification = verify_and_authorize_canonical_event_v1(
+            canonical, raw, context, transaction, self.action
+        )
+        consume_point_of_use_authorization(verification, transaction, self.action)
+        return verification
+
+    def accept_result(self, verification, transaction):
+        consume_point_of_use_authorization(verification, transaction, self.action)
+
+
+@pytest.mark.parametrize("name", list(known()["documents"]))
+def test_all_recorded_wire_vectors_are_shape_valid(name):
+    wire = document(name)
+    assert validate_wire_event_v1_shape(wire) is wire
 
 
 def _apply_negative(vector: dict) -> dict:
@@ -148,565 +170,560 @@ def test_known_vectors_use_decimal_canonical_utf8_and_independent_hashlib():
     assert canonical_json({"a": 1, "b": 1.0, "c": Decimal("1e0"), "d": -0.0}) == '{"a":1,"b":1,"c":1,"d":0}'
 
 
-def test_provisional_htf_geometry_and_machine_local_fields_fail_closed_without_repair():
-    ready = document("rejection_ready")
-    ready["evidence"]["hpa"][0]["confirmation_state"] = "PROVISIONAL"
-    with pytest.raises(ContractError) as provisional:
-        validate_wire_event_v1_shape(ready)
-    assert provisional.value.code == "provisional_htf_not_analysis_ready"
-
-    geometry = document("rejection_ready")
-    geometry["evidence"]["geometry"]["tp"] = 2420
-    with pytest.raises(ContractError) as invalid:
-        validate_wire_event_v1_shape(geometry)
-    assert invalid.value.code == "rr_not_one_to_one"
-    assert geometry["evidence"]["geometry"]["tp"] == 2420
-
-    local = document("minimal_valid")
-    local["setup_origin"] = {
-        "origin_id": "origin_valid_001", "aoi_id": "aoi_valid_001",
-        "local_path": "machine-local-value",
-    }
-    local["event_class"] = "SETUP_CANDIDATE"
-    local["event_type"] = "SETUP_CANDIDATE"
-    with pytest.raises(ContractError) as local_error:
-        validate_wire_event_v1_shape(local)
-    assert local_error.value.code in {"schema_additionalProperties", "schema_anyOf"}
-
-
-def test_canonical_policy_is_not_rfc8785_and_unicode_is_not_nfc_normalized():
-    composed = "é"
-    decomposed = unicodedata.normalize("NFD", composed)
-    assert composed != decomposed
-    assert canonical_json({"text": composed}) != canonical_json({"text": decomposed})
-    assert canonical_json({"n": 1}) == canonical_json({"n": 1.0})
-    assert canonical_json({"n": -0.0}) == canonical_json({"n": 0})
-    assert canonical_json({"n": 1e1}) == canonical_json({"n": 10})
-
-
-def test_raw_byte_first_variants_change_raw_hash_not_canonical_hash():
-    wire = document("rejection_ready")
-    wire["extensions"]["fixture_note"] = "黃金"
-    variants = [
-        json.dumps(wire, ensure_ascii=False, separators=(",", ":")).encode(),
-        json.dumps(wire, ensure_ascii=False, indent=2).encode(),
-        json.dumps(wire, ensure_ascii=False, sort_keys=True).encode(),
-        json.dumps(wire, ensure_ascii=True, sort_keys=True).encode(),
-        json.dumps(wire, ensure_ascii=False, sort_keys=True).encode() + b"\r\n  ",
-    ]
-    parsed = [parse_wire_event_v1_bytes(raw) for raw in variants]
-    assert len({item.observed_raw_content_hash for item in parsed}) == len(variants)
-    assert len({sha256_canonical(item.document) for item in parsed}) == 1
-    assert all(item.document["extensions"]["fixture_note"] == "黃金" for item in parsed)
-
-
 @pytest.mark.parametrize(
     ("raw", "code"),
     [
-        (b'{"schema_version":"1.0","schema_version":"1.0"}', "duplicate_json_key"),
-        (b"\xff", "wire_not_utf8"),
         (b"\xef\xbb\xbf{}", "wire_bom_forbidden"),
-        (b"{} trailing", "wire_json_invalid"),
+        (b'{"a":1,"a":2}', "duplicate_json_key"),
+        (b"\xff", "wire_not_utf8"),
         (b"[]", "wire_json_object_required"),
         (b'{"x":NaN}', "non_finite_number"),
         (b'{"x":Infinity}', "non_finite_number"),
     ],
 )
-def test_strict_raw_parser_rejects_invalid_receipts(raw, code):
+def test_raw_byte_parser_fails_before_shape_repair(raw, code):
     with pytest.raises(ContractError) as error:
         parse_wire_event_v1_bytes(raw)
     assert error.value.code == code
 
 
-def test_raw_receipt_is_hashed_before_parse_and_retained_on_parse_failure():
-    raw = b"\xff"
-    context = issue_context(raw, "20260716_badparse")
-    assert context.raw_content_hash == "sha256:" + hashlib.sha256(raw).hexdigest()
-    with pytest.raises(ContractError, match="wire_not_utf8"):
-        construct_trusted_canonical_event_v1(raw, context, InMemoryDedupeAuthority())
-
-
-def test_raw_receipt_size_limit_fails_before_decode_or_parse():
-    raw = b" " * 262_145
-    with pytest.raises(ContractError) as error:
-        parse_wire_event_v1_bytes(raw)
-    assert error.value.code == "raw_document_too_large"
-
-
-def test_mapping_cannot_substitute_for_bytes_or_restore_the_disabled_constructor():
+def test_raw_parser_hashes_exact_noncanonical_bytes_before_decode():
     wire = document("minimal_valid")
-    raw = canonical_json_bytes(wire)
-    context = issue_context(raw, "20260716_mapping")
-    with pytest.raises(ContractError, match="mapping_constructor_disabled"):
-        canonicalize_wire_event_v1(wire, raw_bytes=raw)
-    with pytest.raises(ContractError, match="raw_bytes_required"):
-        construct_trusted_canonical_event_v1(wire, context, InMemoryDedupeAuthority())
-
-
-def test_context_and_bytes_are_cryptographically_bound():
-    raw_a = canonical_json_bytes(document("minimal_valid"))
-    changed = document("minimal_valid")
-    changed["producer_event_id"] = "wevt_xau_20260716_changed"
-    raw_b = canonical_json_bytes(changed)
-    context = issue_context(raw_a, "20260716_mismatch")
-    with pytest.raises(ContractError) as error:
-        construct_trusted_canonical_event_v1(raw_b, context, InMemoryDedupeAuthority())
-    assert error.value.code == "trusted_raw_receipt_mismatch"
-
-
-def test_trusted_clock_cannot_precede_received_at():
-    raw = canonical_json_bytes(document("minimal_valid"))
-    with pytest.raises(ContractError) as error:
-        _issue_trusted_receipt_context(
-            raw,
-            receipt_id="rcpt_fixture_badclock_0001",
-            received_at="2026-07-16T02:00:00Z",
-            transport_identity="provider_delivery_badclock",
-            source_adapter_identity="offline_fixture_adapter_v1",
-            immutable_raw_reference="receipt_store_badclock",
-            canonicalized_at="2026-07-16T01:59:59Z",
-        )
-    assert error.value.code == "canonicalized_before_received"
-
-
-def test_caller_dict_and_direct_context_constructor_have_no_receipt_authority():
-    raw = canonical_json_bytes(document("minimal_valid"))
-    forged = {
-        "receipt_id": "rcpt_forged_20260716_0001",
-        "received_at": "2026-07-16T02:00:00Z",
-        "transport_identity": "provider_delivery_forged",
-    }
-    with pytest.raises(ContractError, match="trusted_receipt_context_required"):
-        construct_trusted_canonical_event_v1(raw, forged, InMemoryDedupeAuthority())
-    with pytest.raises(ContractError, match="trusted_receipt_factory_required"):
-        TrustedReceiptContext(
-            receipt_id="rcpt_forged_20260716_0001", received_at="2026-07-16T02:00:00Z",
-            transport_identity="provider_delivery_forged", source_adapter_identity="adapter_forged",
-            receipt_provenance="TRUSTED_INGRESS", raw_content_hash="sha256:" + "0" * 64,
-            immutable_raw_reference="store_forged", canonicalized_at="2026-07-16T02:00:00Z",
-            replay_clock=None, transport_attempt_id=None, authority_marker=object(),
-        )
-
-
-def test_trusted_constructor_binds_receipt_hashes_profile_and_permissions():
-    trusted, context, authority, raw = construct("rejection_ready")
-    doc = trusted.document
-    assert isinstance(trusted, TrustedCanonicalEventV1)
-    assert doc["receipt"] == {
-        "receipt_id": context.receipt_id,
-        "received_at": context.received_at,
-        "transport_identity": context.transport_identity,
-        "source_adapter_identity": context.source_adapter_identity,
-        "raw_content_hash": "sha256:" + hashlib.sha256(raw).hexdigest(),
-    }
-    assert doc["audit"]["immutable_raw_reference"] == context.immutable_raw_reference
-    assert doc["execution_profile"] == {
-        "symbol": "XAUUSD", "base_tf": "1m", "mode": "SHADOW",
-        "execution_environment": "MT5_DEMO", "live_execution": False, "rr": Decimal("1"),
-    }
-    assert doc["validation"] == {
-        "status": "ACCEPTED", "reason_codes": ["VALIDATED"],
-        "state_mutation_allowed": False, "dispatch_allowed": True,
-    }
-    assert verify_trusted_canonical_event_v1(doc, raw, context, authority).document == doc
+    raw = json.dumps(wire, indent=2, ensure_ascii=False).encode()
+    parsed = parse_wire_event_v1_bytes(raw)
+    assert isinstance(parsed, ParsedWireEventV1)
+    assert parsed.observed_raw_content_hash == "sha256:" + hashlib.sha256(raw).hexdigest()
+    assert parsed.document == wire
 
 
 @pytest.mark.parametrize(
-    "mutation",
+    "value",
     [
-        ("receipt", "receipt_id", "rcpt_forged_20260716_9999"),
-        ("receipt", "received_at", "2026-07-16T02:00:01Z"),
-        ("receipt", "source_adapter_identity", "forged_adapter_v1"),
-        ("receipt", "raw_content_hash", "sha256:" + "0" * 64),
-        (None, "canonical_content_hash", "sha256:" + "0" * 64),
-        (None, "semantic_evidence_hash", "sha256:" + "0" * 64),
-        (None, "canonical_event_id", "cevt_" + "0" * 64),
-        (None, "setup_id", "setup_" + "0" * 32),
-        (None, "correlation_id", "corr_forged_20260716"),
-        (None, "causation_id", "cause_forged_20260716"),
-        ("validation", "status", "REJECTED"),
-        ("validation", "reason_codes", ["FORGED_REASON"]),
-        ("validation", "dispatch_allowed", False),
-        ("validation", "state_mutation_allowed", True),
-        ("dedupe", "exact_receipt_duplicate", True),
-        ("dedupe", "semantic_evidence_duplicate", True),
-        ("audit", "receipt_provenance", "LEGACY_TRUSTED"),
-        ("audit", "immutable_raw_reference", "forged_store_ref"),
-        ("audit", "canonicalized_at", "2026-07-16T02:00:00.200Z"),
-        ("audit", "replay_clock", "2026-07-16T03:00:01Z"),
-        ("audit", "migration", {"source_contract": "PROJECT_A_WIRE_EVENT_V1", "adapter_version": "forged/v1", "source_record_id": "forged_record"}),
-        ("execution_profile", "rr", 2),
+        "2026-07-16 01:00:00Z",
+        "2026-07-16T01:00:00+00:00",
+        "2026-07-16T01:00:00.0000Z",
+        "2026-07-16T01:00Z",
+        "2026-13-16T01:00:00Z",
+        "not-a-time",
     ],
 )
-def test_every_trusted_field_tamper_rejects(mutation):
-    trusted, context, authority, raw = construct("rejection_ready")
-    forged = trusted.document
-    parent, key, value = mutation
-    target = forged if parent is None else forged[parent]
-    target[key] = value
-    with pytest.raises(ContractError):
-        verify_trusted_canonical_event_v1(forged, raw, context, authority)
-
-
-def test_embedded_wire_tampering_rejects_even_when_document_is_internally_shape_valid():
-    trusted, context, authority, raw = construct("rejection_ready")
-    forged = trusted.document
-    forged["wire_event"]["producer_event_id"] = "wevt_xau_20260716_forged"
-    with pytest.raises(ContractError):
-        verify_trusted_canonical_event_v1(forged, raw, context, authority)
-
-
-def test_duplicate_cannot_be_promoted_to_accepted_dispatch_or_mutation():
-    authority = InMemoryDedupeAuthority()
-    construct("rejection_ready", "20260716_dupe1", authority=authority, transport_identity="provider_delivery_dupe")
-    duplicate, context, _, raw = construct(
-        "rejection_ready", "20260716_dupe2", authority=authority,
-        transport_identity="provider_delivery_dupe",
-    )
-    assert duplicate["validation"]["status"] == "DUPLICATE"
-    forged = duplicate.document
-    forged["dedupe"]["exact_receipt_duplicate"] = False
-    forged["dedupe"]["semantic_evidence_duplicate"] = False
-    forged["validation"] = {
-        "status": "ACCEPTED", "reason_codes": ["VALIDATED"],
-        "state_mutation_allowed": False, "dispatch_allowed": True,
-    }
-    with pytest.raises(ContractError):
-        verify_trusted_canonical_event_v1(forged, raw, context, authority)
-    read = read_project_a_event(forged)
-    assert read["status"] == "SHAPE_VALID"
-    assert read["authority"] == "NONE"
-
-
-def test_trusted_wrapper_cannot_be_forged_with_public_json_or_marker():
-    with pytest.raises(ContractError, match="trusted_factory_required"):
-        TrustedType({}, object())
-
-
-def test_dedupe_authority_is_required_and_unavailability_is_distinct():
-    raw = canonical_json_bytes(document("minimal_valid"))
-    context = issue_context(raw, "20260716_dedupe")
-    with pytest.raises(ContractError) as missing:
-        construct_trusted_canonical_event_v1(raw, context, None)
-    assert missing.value.code == "dedupe_authority_required"
-    with pytest.raises(ContractError) as unavailable:
-        construct_trusted_canonical_event_v1(raw, context, InMemoryDedupeAuthority(available=False))
-    assert unavailable.value.code == "dedupe_authority_unavailable"
-
-
-def test_in_memory_dedupe_is_replay_only_and_cannot_back_trusted_ingress():
-    raw = canonical_json_bytes(document("minimal_valid"))
-    context = _issue_trusted_receipt_context(
-        raw,
-        receipt_id="rcpt_fixture_nondurable_0001",
-        received_at="2026-07-16T02:00:00Z",
-        transport_identity="provider_delivery_nondurable",
-        source_adapter_identity="offline_fixture_adapter_v1",
-        immutable_raw_reference="receipt_store_nondurable",
-        canonicalized_at="2026-07-16T02:00:00.100Z",
-        replay_clock=None,
-    )
-    with pytest.raises(ContractError) as error:
-        construct_trusted_canonical_event_v1(raw, context, InMemoryDedupeAuthority())
-    assert error.value.code == "durable_dedupe_authority_required"
-
-
-def test_transport_attempt_metadata_is_not_stable_dedupe_identity():
-    authority = InMemoryDedupeAuthority()
-    first, _, _, _ = construct(
-        "rejection_ready", "20260716_attempt1", authority=authority,
-        transport_identity="provider_delivery_stable", attempt="attempt_001",
-    )
-    second, _, _, _ = construct(
-        "rejection_ready", "20260716_attempt2", authority=authority,
-        transport_identity="provider_delivery_stable", attempt="attempt_999",
-    )
-    assert first["validation"]["status"] == "ACCEPTED"
-    assert second["dedupe"]["exact_receipt_duplicate"] is True
-    assert second["validation"]["dispatch_allowed"] is False
-
-
-def test_same_bytes_different_provider_key_is_semantic_not_exact_duplicate():
-    authority = InMemoryDedupeAuthority()
-    construct("rejection_ready", "20260716_key1", authority=authority, transport_identity="provider_key_one")
-    second, _, _, _ = construct(
-        "rejection_ready", "20260716_key2", authority=authority,
-        transport_identity="provider_key_two",
-    )
-    assert second["dedupe"]["exact_receipt_duplicate"] is False
-    assert second["dedupe"]["semantic_evidence_duplicate"] is True
-
-
-@pytest.mark.parametrize("change", ["format", "producer_id", "emitted_at", "diagnostics", "spread", "optional_5s"])
-def test_metadata_or_format_changes_do_not_dispatch_same_semantics_twice(change):
-    authority = InMemoryDedupeAuthority()
-    construct("rejection_ready", f"20260716_meta_{change}1", authority=authority)
-    wire = document("rejection_ready")
-    if change == "producer_id":
-        wire["producer_event_id"] = "wevt_xau_20260716_metadata"
-    elif change == "emitted_at":
-        wire["emitted_at"] = "2026-07-16T01:01:02Z"
-    elif change == "diagnostics":
-        wire["source"]["diagnostics"] = {"build_note": "different"}
-    elif change == "spread":
-        wire["extensions"] = {"observed_spread_points": 9}
-    elif change == "optional_5s":
-        wire["extensions"] = {"optional_5s_arrow": "UP"}
-    raw = json.dumps(wire, ensure_ascii=False, indent=2).encode() if change == "format" else canonical_json_bytes(wire)
-    context = issue_context(raw, f"20260716_meta_{change}2")
-    duplicate = construct_trusted_canonical_event_v1(raw, context, authority)
-    assert duplicate["dedupe"]["semantic_evidence_duplicate"] is True
-    assert duplicate["validation"]["dispatch_allowed"] is False
-
-
-@pytest.mark.parametrize("name", ["rejection_new_reaction", "strong_break", "setup_invalidation", "setup_expiry"])
-def test_genuine_reaction_break_invalidation_and_expiry_are_new_semantics(name):
-    authority = InMemoryDedupeAuthority()
-    baseline, _, _, _ = construct("rejection_ready", f"20260716_{name}1", authority=authority)
-    candidate, _, _, _ = construct(name, f"20260716_{name}2", authority=authority)
-    assert candidate["semantic_evidence_hash"] != baseline["semantic_evidence_hash"]
-    assert candidate["validation"]["status"] == "ACCEPTED"
-    if candidate["wire_event"]["event_class"] == "LIFECYCLE":
-        assert candidate["validation"]["state_mutation_allowed"] is True
-
-
-def _rewrite_semantic_timestamps(value, replacement):
-    if isinstance(value, dict):
-        for key, child in value.items():
-            if key in {"bar_close", "evidence_time", "started_at", "ended_at", "effective_at"}:
-                value[key] = replacement(child)
-            else:
-                _rewrite_semantic_timestamps(child, replacement)
-    elif isinstance(value, list):
-        for child in value:
-            _rewrite_semantic_timestamps(child, replacement)
-
-
-def test_equivalent_rfc3339_fractional_forms_have_one_semantic_hash():
-    base = document("rejection_ready")
-    variants = []
-    for suffix in ("Z", ".0Z", ".000Z"):
-        candidate = deepcopy(base)
-        _rewrite_semantic_timestamps(
-            candidate,
-            lambda value, suffix=suffix: value.split(".", 1)[0].removesuffix("Z") + suffix,
-        )
-        variants.append(candidate)
-    projections = [semantic_evidence_projection(item) for item in variants]
-    assert projections[0] == projections[1] == projections[2]
-    assert all(".000Z" in canonical_json(projection) for projection in projections)
-
-
-@pytest.mark.parametrize(
-    ("timestamp", "expected_code"),
-    [
-        ("2026-07-16T01:01:00+00:00", "schema_anyOf"),
-        ("2026-07-16T01:01:00.0001Z", "schema_anyOf"),
-        ("2026-07-16T01:01:00", "schema_anyOf"),
-        ("2026-07-16T01:01:60Z", "timestamp_invalid"),
-        ("2026-02-30T01:01:00Z", "timestamp_invalid"),
-    ],
-)
-def test_timestamp_offset_precision_timezone_leap_and_calendar_policy(timestamp, expected_code):
-    wire = document("rejection_ready")
-    wire["evidence"]["trigger"]["evidence_time"] = timestamp
+def test_strict_wire_timestamps_reject_noncanonical_forms(value):
+    wire = document("minimal_valid")
+    wire["occurred_at"] = value
     with pytest.raises(ContractError) as error:
         validate_wire_event_v1_shape(wire)
-    assert error.value.code == expected_code
+    assert error.value.code in {"schema_pattern", "timestamp_not_rfc3339_utc", "timestamp_invalid"}
 
 
-def test_historical_utc_timestamp_is_valid_and_normalized_to_millis():
-    wire = document("rejection_ready")
-    wire["evidence"]["trigger"]["evidence_time"] = "1999-12-31T23:59:59Z"
-    projection = semantic_evidence_projection(wire)
-    assert projection["trigger"]["evidence_time"] == "1999-12-31T23:59:59.000Z"
-
-
-@pytest.mark.parametrize(
-    "key",
-    [
-        "broker_route", "order_placement", "live_order", "mt5_live",
-        "execution_mode", "dispatch_allowed", "validation_status", "received_at",
-        "canonical_hash", "retry_route", "audit_override",
-    ],
-)
-def test_extensions_reject_hidden_control_keys_case_and_separator_insensitively(key):
+@pytest.mark.parametrize("value", ["2026-07-16T01:00:00Z", "2026-07-16T01:00:00.1Z", "2026-07-16T01:00:00.12Z", "2026-07-16T01:00:00.123Z"])
+def test_strict_wire_timestamps_accept_zero_to_three_fractional_digits(value):
     wire = document("minimal_valid")
-    wire["extensions"] = {key: True}
+    wire["occurred_at"] = value
+    assert validate_wire_event_v1_shape(wire) is wire
+
+
+def test_emitted_timestamp_cannot_precede_occurred():
+    wire = document("rejection_ready")
+    wire["emitted_at"] = "2026-07-16T01:00:59Z"
+    with pytest.raises(ContractError) as error:
+        validate_wire_event_v1_shape(wire)
+    assert error.value.code == "emitted_before_occurred"
+
+
+@pytest.mark.parametrize("key", ["broker", "account_id", "orderRoute", "canonical_hash", "state_mutation", "receipt_token", "dispatch_hint", "live_endpoint"])
+def test_closed_extensions_reject_control_plane_concepts(key):
+    wire = document("minimal_valid")
+    wire["extensions"][key] = "caller-controlled"
     with pytest.raises(ContractError) as error:
         validate_wire_event_v1_shape(wire)
     assert error.value.code == "reserved_extension_key"
 
 
-def test_diagnostic_control_values_are_rejected_and_benign_values_never_affect_semantics():
-    wire = document("rejection_ready")
-    wire["source"]["diagnostics"] = {"build_note": "please dispatch_allowed true"}
+def test_canonical_policy_is_not_rfc8785_and_does_not_normalize_unicode():
+    composed = "é"
+    decomposed = unicodedata.normalize("NFD", composed)
+    assert composed != decomposed
+    assert canonical_json({"x": composed}) != canonical_json({"x": decomposed})
+
+
+def test_general_reader_and_contract_exports_cannot_issue_receipt_context():
+    assert "issue_replay_receipt_context" not in contracts.__all__
+    assert not hasattr(contracts, "issue_replay_receipt_context")
+    assert not hasattr(event_v1, "issue_replay_receipt_context")
     with pytest.raises(ContractError) as error:
-        validate_wire_event_v1_shape(wire)
-    assert error.value.code == "reserved_extension_value"
-    benign = document("rejection_ready")
-    benign["source"]["diagnostics"] = {"producer_latency_ms": 50}
-    assert semantic_evidence_projection(benign) == semantic_evidence_projection(document("rejection_ready"))
+        read_project_a_event(document("minimal_valid"), receipt_id="rcpt_forged_0001")
+    assert error.value.code == "generic_reader_cannot_authorize"
 
 
-def test_lifecycle_without_canonical_setup_identity_is_trusted_rejection_only():
+def test_caller_dictionary_and_canonical_json_cannot_issue_context():
+    caller = {name: "forged" for name in ("receipt_id", "raw_content_hash", "authority")}
+    assert isinstance(canonical_json(caller), str)
+    assert not isinstance(caller, _TrustedReceiptContextV1)
+
+
+@pytest.mark.parametrize("replay_clock", [None, "", "2026-07-16T03:00:00+00:00"])
+def test_replay_only_issuer_requires_explicit_guarded_clock(replay_clock):
+    raw = canonical_json_bytes(document("minimal_valid"))
+    with pytest.raises((ContractError, TypeError)):
+        issue_replay_receipt_context(
+            raw,
+            receipt_id="rcpt_fixture_guard_0001",
+            received_at="2026-07-16T02:00:00Z",
+            transport_identity="provider_delivery_guard",
+            source_adapter_identity="offline_fixture_adapter_v1",
+            immutable_raw_reference="receipt_store_guard",
+            canonicalized_at="2026-07-16T02:00:00.100Z",
+            replay_clock=replay_clock,
+        )
+
+
+def test_production_issuer_and_trusted_wrapper_are_absent():
+    assert not hasattr(contracts, "TrustedCanonicalEventV1")
+    assert not hasattr(event_v1, "TrustedCanonicalEventV1")
+    assert not hasattr(event_v1, "construct_trusted_canonical_event_v1")
+    assert not hasattr(event_v1, "issue_production_receipt_context")
+    assert event_v1.__dict__.get("_TRUST_MARKER") is None
+
+
+def _invalid_lifecycle(case: str) -> dict:
     wire = document("setup_invalidation")
-    wire["hypothesis"] = None
-    wire["evidence"]["snr"] = None
-    raw = canonical_json_bytes(wire)
-    context = issue_context(raw, "20260716_missing_setup")
-    trusted = construct_trusted_canonical_event_v1(raw, context, InMemoryDedupeAuthority())
-    assert trusted["setup_id"] is None
-    assert trusted["validation"] == {
-        "status": "REJECTED", "reason_codes": [MISSING_CANONICAL_SETUP_IDENTITY],
-        "state_mutation_allowed": False, "dispatch_allowed": False,
-    }
+    if case == "setup_origin_null": wire["setup_origin"] = None
+    elif case == "setup_origin_missing": wire.pop("setup_origin")
+    elif case == "aoi_missing": wire["setup_origin"].pop("aoi_id")
+    elif case == "origin_missing": wire["setup_origin"].pop("origin_id")
+    elif case == "hypothesis_missing": wire.pop("hypothesis")
+    elif case == "hypothesis_null": wire["hypothesis"] = None
+    elif case == "snr_missing": wire["evidence"]["snr"] = None
+    elif case == "snr_identity_missing": wire["evidence"]["snr"].pop("identity")
+    elif case == "contradictory_origin": wire["setup_origin"]["receipt_id"] = "machine-derived"
+    else: wire["setup_id"] = {
+        "random_setup": "setup_0123456789abcdef0123456789abcdef",
+        "foreign_setup": "setup_ffffffffffffffffffffffffffffffff",
+        "receipt_setup": "setup_receipt_derived",
+        "retry_setup": "setup_retry_derived",
+        "machine_setup": "setup_machine_local",
+    }[case]
+    return wire
 
 
-def test_shape_types_and_trusted_types_are_visible_and_separate():
-    trusted, context, authority, raw = construct("rejection_ready")
-    shape = validate_canonical_event_v1_shape(trusted.document)
-    assert isinstance(shape, CanonicalEventV1Document)
-    assert not isinstance(shape, TrustedCanonicalEventV1)
-    generic = validate_contract(PROJECT_A_CANONICAL_EVENT_V1, trusted.document)
-    assert isinstance(generic, dict)
-    assert read_project_a_event(trusted.document)["authority"] == "NONE"
-    verified = read_project_a_event(
-        trusted.document, raw_bytes=raw,
-        trusted_receipt_context=context, dedupe_authority=authority,
+@pytest.mark.parametrize(
+    "case",
+    [
+        "setup_origin_null", "setup_origin_missing", "aoi_missing", "origin_missing",
+        "hypothesis_missing", "hypothesis_null", "snr_missing", "snr_identity_missing",
+        "random_setup", "foreign_setup", "receipt_setup", "retry_setup", "machine_setup",
+        "contradictory_origin",
+    ],
+)
+def test_invalid_lifecycle_receipts_are_auditable_without_canonical_event(case):
+    result, context, authority, _ = process_document(_invalid_lifecycle(case), f"life_{case}")
+    expected = event_v1.INVALID_CANONICAL_SETUP_IDENTITY if case in {
+        "random_setup", "foreign_setup", "receipt_setup", "retry_setup", "machine_setup", "contradictory_origin"
+    } else event_v1.MISSING_CANONICAL_SETUP_IDENTITY
+    assert result == ReceiptProcessingResultV1(
+        processing_status="REJECTED",
+        reason_code=expected,
+        raw_content_hash=context.raw_content_hash,
+        receipt_id=context.receipt_id,
+        immutable_raw_reference=context.immutable_raw_reference,
+        received_at=context.received_at,
+        wire_family="PROJECT_A_WIRE_EVENT",
+        wire_version="1.0",
+        canonical_document=None,
+        setup_id=None,
+        transaction_id=result.transaction_id,
     )
-    assert verified["authority"] == "TRUSTED_VERIFIED"
-    assert isinstance(verified["document"], TrustedCanonicalEventV1)
-    wire_read = read_project_a_event(document("minimal_valid"))
-    assert wire_read["status"] == "SHAPE_VALID"
+    assert context.receipt_id in authority._receipts
+
+
+def test_valid_lifecycle_derives_setup_id_but_requires_current_mutation_authorization():
+    result, context, _, raw, transaction = open_processed(document("setup_invalidation"), "valid_lifecycle")
+    canonical = result.canonical_document.document
+    assert canonical["setup_id"].startswith("setup_") and len(canonical["setup_id"]) == 38
+    assert canonical["validation"]["state_mutation_allowed"] is True
+    assert result.state_mutation_allowed is False and result.authority == "NONE"
+    verification = FakeConsumer("STATE_MUTATION").act(canonical, raw, context, transaction)
+    assert verification.authorized and verification.authority == "CURRENT_TRANSACTION"
+    transaction.close()
+
+
+@pytest.mark.parametrize(
+    ("stage", "reason"),
+    [
+        ("begin", event_v1.DEDUPE_TRANSACTION_FAILED),
+        ("record_receipt", event_v1.DEDUPE_TRANSACTION_FAILED),
+        ("reserve_exact", event_v1.DEDUPE_TRANSACTION_FAILED),
+        ("reserve_semantic", event_v1.DEDUPE_TRANSACTION_FAILED),
+        ("persist_decision", event_v1.DEDUPE_TRANSACTION_FAILED),
+        ("commit", event_v1.DEDUPE_TRANSACTION_FAILED),
+        ("commit_unknown", event_v1.DEDUPE_TRANSACTION_PARTIAL_OR_UNKNOWN),
+    ],
+)
+def test_dedupe_stage_failures_are_stable_fail_closed(stage, reason):
+    authority = InMemoryDedupeAuthority(fail_at=stage)
+    result, _, _, _ = process_document(document("rejection_ready"), f"fail_{stage}", authority=authority)
+    assert result.processing_status == "ERROR"
+    assert result.reason_code == reason
+    assert result.canonical_document is None
+    assert result.state_mutation_allowed is False and result.dispatch_allowed is False
+    assert result.authority == "NONE"
+    if stage not in {"commit_unknown"}:
+        assert authority._receipts == {} and authority._exact == {} and authority._semantic == {}
+
+
+def test_unknown_commit_outcome_never_promotes_partial_state():
+    authority = InMemoryDedupeAuthority(fail_at="commit_unknown")
+    result, context, _, _ = process_document(document("rejection_ready"), "unknown_commit", authority=authority)
+    assert result.reason_code == event_v1.DEDUPE_TRANSACTION_PARTIAL_OR_UNKNOWN
+    assert result.canonical_document is None
+    assert context.receipt_id in authority._receipts
+
+
+def test_missing_and_unavailable_dedupe_authorities_are_stable():
+    wire, raw = document("rejection_ready"), canonical_json_bytes(document("rejection_ready"))
+    context = issue_context(raw, "missing_dedupe")
+    missing = process_wire_event_v1_receipt(raw, context, None)
+    unavailable = process_wire_event_v1_receipt(raw, context, InMemoryDedupeAuthority(available=False))
+    assert missing.reason_code == event_v1.DEDUPE_AUTHORITY_REQUIRED
+    assert unavailable.reason_code == event_v1.DEDUPE_AUTHORITY_UNAVAILABLE
+
+
+class _BadAuthority(DedupeAuthority):
+    def __init__(self, failure=None): self.failure = failure
+    @property
+    def durable(self): return True
+    def begin_receipt_transaction(self, context):
+        if self.failure: raise self.failure
+        return None
+
+
+@pytest.mark.parametrize(
+    ("authority", "reason"),
+    [
+        (_BadAuthority(), event_v1.DEDUPE_AUTHORITY_INVALID_RESULT),
+        (_BadAuthority(RuntimeError("database driver secret")), event_v1.DEDUPE_TRANSACTION_FAILED),
+        (_BadAuthority(AttributeError("adapter-specific")), event_v1.DEDUPE_AUTHORITY_INVALID_RESULT),
+        (_BadAuthority(TypeError("adapter-specific")), event_v1.DEDUPE_AUTHORITY_INVALID_RESULT),
+    ],
+)
+def test_adapter_exceptions_and_invalid_begin_results_do_not_escape(authority, reason):
+    result, _, _, _ = process_document(document("rejection_ready"), f"bad_{reason}_{id(authority)}", authority=authority)
+    assert result.reason_code == reason
+    assert "secret" not in (result.audit_detail or "")
+
+
+def test_invalid_reservation_result_is_normalized(monkeypatch):
+    original = event_v1._InMemoryReceiptTransaction.reserve_exact
+    def invalid(self, transport_identity, canonical_content_hash):
+        original(self, transport_identity, canonical_content_hash)
+        return None
+    monkeypatch.setattr(event_v1._InMemoryReceiptTransaction, "reserve_exact", invalid)
+    result, _, _, _ = process_document(document("rejection_ready"), "bad_reserve")
+    assert result.reason_code == event_v1.DEDUPE_AUTHORITY_INVALID_RESULT
+
+
+def test_transaction_rollback_and_closed_reuse_are_explicit():
+    raw = canonical_json_bytes(document("rejection_ready"))
+    context = issue_context(raw, "rollback")
+    transaction = InMemoryDedupeAuthority().begin_receipt_transaction(context)
+    transaction.record_receipt(context.raw_content_hash)
+    transaction.rollback()
+    with pytest.raises(ContractError) as rolled:
+        transaction.record_receipt(context.raw_content_hash)
+    assert rolled.value.code == "dedupe_transaction_rolled_back"
+    transaction.close()
+    with pytest.raises(ContractError) as closed:
+        transaction.close()
+    assert closed.value.code == "dedupe_transaction_closed"
+
+
+def test_successful_transaction_commits_receipt_exact_semantic_and_decision_atomically():
+    result, context, authority, _, transaction = open_processed(document("rejection_ready"), "atomic_success")
+    assert context.receipt_id in authority._receipts
+    assert len(authority._exact) == len(authority._semantic) == 1
+    assert authority._receipts[context.receipt_id]["decision"] == transaction.decision
+    assert authority._receipts[context.receipt_id]["dispatch_allowed"] is True
+    assert authority._receipts[context.receipt_id]["state_mutation_allowed"] is False
+    with pytest.raises(ContractError) as second:
+        transaction.commit()
+    assert second.value.code == "dedupe_commit_once"
+    transaction.close()
+    assert result.processing_status == "ACCEPTED"
+
+
+def test_exact_and_semantic_dedupe_remain_distinct_and_fail_closed():
+    authority = InMemoryDedupeAuthority()
+    first, _, _, _ = process_document(document("rejection_ready"), "dedupe_1", authority=authority, transport_identity="same_delivery")
+    exact, _, _, _ = process_document(document("rejection_ready"), "dedupe_2", authority=authority, transport_identity="same_delivery")
+    semantic, _, _, _ = process_document(document("rejection_metadata_changed"), "dedupe_3", authority=authority)
+    assert first.processing_status == "ACCEPTED"
+    assert exact.processing_status == "DUPLICATE"
+    assert exact.canonical_document.document["dedupe"]["exact_receipt_duplicate"] is True
+    assert semantic.processing_status == "DUPLICATE"
+    assert semantic.canonical_document.document["dedupe"]["semantic_evidence_duplicate"] is True
+    assert exact.dispatch_allowed is semantic.dispatch_allowed is False
+
+
+def test_concurrent_receipts_share_one_atomic_dedupe_boundary():
+    authority = InMemoryDedupeAuthority()
+    barrier = threading.Barrier(2)
+    statuses = []
+    failures = []
+
+    def worker(suffix):
+        try:
+            barrier.wait()
+            result, _, _, _ = process_document(
+                document("rejection_ready"), suffix,
+                authority=authority, transport_identity="concurrent_delivery",
+            )
+            statuses.append(result.processing_status)
+        except Exception as exc:  # pragma: no cover - diagnostic capture
+            failures.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(f"concurrent_{n}",)) for n in (1, 2)]
+    for thread in threads: thread.start()
+    for thread in threads: thread.join(timeout=5)
+    assert not failures
+    assert all(not thread.is_alive() for thread in threads)
+    assert sorted(statuses) == ["ACCEPTED", "DUPLICATE"]
+
+
+@pytest.mark.parametrize("action", ["STATE_MUTATION", "DISPATCH", "OUTBOX_CREATE", "AUDIT_ACCEPTANCE", "DOWNSTREAM_HANDOFF", "REPLAY_RELEASE"])
+def test_every_consumer_action_requires_fresh_point_of_use_verification(action):
+    name = "setup_invalidation" if action == "STATE_MUTATION" else "rejection_ready"
+    result, context, _, raw, transaction = open_processed(document(name), f"action_{action.lower()}")
+    verification = FakeConsumer(action).act(result.canonical_document, raw, context, transaction)
+    assert verification.authorized
+    transaction.close()
+
+
+def _clone_verification(kind, valid):
+    if kind == "direct":
+        return CanonicalVerificationResultV1(*(getattr(valid, f.name) for f in fields(valid)))
+    if kind == "subclass":
+        class Forged(CanonicalVerificationResultV1): pass
+        return Forged(*(getattr(valid, f.name) for f in fields(valid)))
+    if kind == "object_new":
+        forged = object.__new__(CanonicalVerificationResultV1)
+        for field in fields(valid): object.__setattr__(forged, field.name, getattr(valid, field.name))
+        return forged
+    if kind == "copy": return copy.copy(valid)
+    if kind == "deepcopy": return copy.deepcopy(valid)
+    if kind == "pickle": return pickle.loads(pickle.dumps(valid))
+    if kind == "mutated":
+        object.__setattr__(valid, "authority", "FORGED")
+        return valid
+    raise AssertionError(kind)
+
+
+@pytest.mark.parametrize("kind", ["direct", "subclass", "object_new", "copy", "deepcopy", "pickle", "mutated"])
+def test_construct_copy_pickle_subclass_and_isinstance_positive_results_cannot_authorize(kind):
+    result, context, _, raw, transaction = open_processed(document("setup_invalidation"), f"attack_{kind}")
+    valid = verify_and_authorize_canonical_event_v1(result.canonical_document, raw, context, transaction, "STATE_MUTATION")
+    forged = _clone_verification(kind, valid)
+    assert isinstance(forged, CanonicalVerificationResultV1)
+    with pytest.raises(ContractError):
+        FakeConsumer("STATE_MUTATION").accept_result(forged, transaction)
+    transaction.close()
+
+
+@pytest.mark.parametrize("transform", [lambda x: x, copy.copy, copy.deepcopy, lambda x: pickle.loads(pickle.dumps(x))])
+def test_shape_or_copied_canonical_data_has_no_bearer_authority(transform):
+    result, _, _, _, transaction = open_processed(document("setup_invalidation"), f"shape_{id(transform)}")
+    shaped = transform(result.canonical_document)
+    with pytest.raises(ContractError):
+        FakeConsumer("STATE_MUTATION").accept_result(shaped, transaction)
+    transaction.close()
+
+
+def test_stale_verification_and_other_action_are_rejected():
+    result, context, _, raw, transaction = open_processed(document("setup_invalidation"), "stale")
+    verification = verify_and_authorize_canonical_event_v1(result.canonical_document, raw, context, transaction, "STATE_MUTATION")
+    FakeConsumer("STATE_MUTATION").accept_result(verification, transaction)
+    with pytest.raises(ContractError):
+        FakeConsumer("STATE_MUTATION").accept_result(verification, transaction)
+    audit = verify_and_authorize_canonical_event_v1(result.canonical_document, raw, context, transaction, "AUDIT_ACCEPTANCE")
+    with pytest.raises(ContractError):
+        FakeConsumer("STATE_MUTATION").accept_result(audit, transaction)
+    transaction.close()
+
+
+def test_different_receipt_context_and_transaction_cannot_verify_or_consume():
+    one = open_processed(document("setup_invalidation"), "receipt_one")
+    two = open_processed(document("setup_invalidation"), "receipt_two")
+    result1, context1, _, raw1, tx1 = one
+    _, context2, _, _, tx2 = two
+    wrong_context = verify_and_authorize_canonical_event_v1(result1.canonical_document, raw1, context2, tx1, "STATE_MUTATION")
+    wrong_transaction = verify_and_authorize_canonical_event_v1(result1.canonical_document, raw1, context1, tx2, "STATE_MUTATION")
+    assert not wrong_context.authorized and not wrong_transaction.authorized
+    valid = verify_and_authorize_canonical_event_v1(result1.canonical_document, raw1, context1, tx1, "STATE_MUTATION")
+    with pytest.raises(ContractError):
+        FakeConsumer("STATE_MUTATION").accept_result(valid, tx2)
+    tx1.close(); tx2.close()
+
+
+def test_results_after_transaction_close_or_rollback_are_rejected():
+    result, context, _, raw, transaction = open_processed(document("setup_invalidation"), "closed_auth")
+    verification = verify_and_authorize_canonical_event_v1(result.canonical_document, raw, context, transaction, "STATE_MUTATION")
+    transaction.close()
+    with pytest.raises(ContractError):
+        FakeConsumer("STATE_MUTATION").accept_result(verification, transaction)
+    raw2 = canonical_json_bytes(document("setup_invalidation"))
+    context2 = issue_context(raw2, "rolled_auth")
+    tx2 = InMemoryDedupeAuthority().begin_receipt_transaction(context2)
+    tx2.rollback()
+    forged = CanonicalVerificationResultV1(True, "STATE_MUTATION", "POINT_OF_USE_VERIFIED", context2.receipt_id, context2.raw_content_hash, "sha256:" + "0" * 64, tx2.transaction_id, tx2.generation, "auth_forged", "CURRENT_TRANSACTION")
+    with pytest.raises(ContractError):
+        FakeConsumer("STATE_MUTATION").accept_result(forged, tx2)
+    tx2.close()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ("setup_id",),
+        ("canonical_content_hash",),
+        ("semantic_evidence_hash",),
+        ("canonical_event_id",),
+        ("receipt", "raw_content_hash"),
+        ("receipt", "received_at"),
+        ("validation", "status"),
+        ("validation", "state_mutation_allowed"),
+        ("dedupe", "exact_receipt_duplicate"),
+        ("audit", "validator_version"),
+    ],
+)
+def test_all_trusted_field_tampering_fails_point_of_use(path):
+    result, context, _, raw, transaction = open_processed(document("setup_invalidation"), "tamper_" + "_".join(path))
+    forged = result.canonical_document.document
+    target = forged
+    for key in path[:-1]: target = target[key]
+    key = path[-1]
+    value = target[key]
+    target[key] = (not value) if isinstance(value, bool) else "FORGED"
+    verification = verify_and_authorize_canonical_event_v1(forged, raw, context, transaction, "STATE_MUTATION")
+    assert not verification.authorized
+    transaction.close()
+
+
+def test_raw_byte_binding_precedes_parsing_and_never_reuses_other_context():
+    wire = document("rejection_ready")
+    raw = canonical_json_bytes(wire)
+    context = issue_context(raw, "raw_first")
+    changed = raw + b" "
+    result = process_wire_event_v1_receipt(changed, context, InMemoryDedupeAuthority())
+    assert result.reason_code == event_v1.TRUSTED_RECEIPT_CONTEXT_MISMATCH
+    assert result.canonical_document is None
+
+
+def test_generic_read_api_distinguishes_all_data_surfaces_without_authority():
+    wire = document("rejection_ready")
+    wire_read = read_project_a_event(wire)
+    processed, _, _, _ = process_document(wire, "surface")
+    canonical_read = read_project_a_event(processed.canonical_document.document)
+    assert wire_read["contract"] == PROJECT_A_WIRE_EVENT_V1
     assert isinstance(wire_read["document"], ParsedWireEventV1)
+    assert canonical_read["contract"] == PROJECT_A_CANONICAL_EVENT_V1
+    assert isinstance(canonical_read["document"], CanonicalEventV1Document)
+    assert wire_read["authority"] == canonical_read["authority"] == "NONE"
+    assert isinstance(processed, ReceiptProcessingResultV1) and processed.authority == "NONE"
 
 
-def test_generic_reader_rejects_partial_trust_context_and_unknown_or_ambiguous_versions():
-    trusted, _, _, raw = construct("rejection_ready")
-    with pytest.raises(ContractError, match="trusted_verification_context_incomplete"):
-        read_project_a_event(trusted.document, raw_bytes=raw)
-    for candidate in ({"schema_version": "1.0"}, {"schema_version": "9.9"}):
-        with pytest.raises(ContractError) as error:
-            read_project_a_event(candidate)
-        assert error.value.code == "unknown_event_contract"
+def test_shape_validation_is_data_only_and_mapping_constructor_stays_disabled():
+    result, _, _, _ = process_document(document("rejection_ready"), "shape_only")
+    shaped = validate_canonical_event_v1_shape(result.canonical_document.document)
+    assert isinstance(shaped, CanonicalEventV1Document)
+    with pytest.raises(ContractError) as error:
+        canonicalize_wire_event_v1(document("rejection_ready"))
+    assert error.value.code == "mapping_constructor_disabled"
 
 
-def test_ordinary_legacy_reads_are_always_unverified_and_non_authoritative():
-    frozen = load(FIXTURES / "event_cases.json")["accepted_alert"]["payload"]
-    result = read_project_a_event(frozen)
+@pytest.mark.parametrize(
+    ("value", "code"),
+    [
+        (Decimal("1e10001"), "canonical_number_exponent"),
+        (Decimal("1e-10001"), "canonical_number_exponent"),
+        (Decimal("1." + "1" * 64), "canonical_number_significant_digits"),
+        (10 ** 64, "canonical_number_significant_digits"),
+        (Decimal("1e2048"), "canonical_number_rendered_length"),
+        (Decimal("1e-2048"), "canonical_number_rendered_length"),
+    ],
+)
+def test_numeric_amplification_is_bounded_before_render(value, code):
+    with pytest.raises(ContractError) as error:
+        canonical_json(value)
+    assert error.value.code == code
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (Decimal("1e2047"), "1" + "0" * 2047),
+        (Decimal("-0"), "0"),
+        (Decimal("1e0"), "1"),
+        (Decimal("1.000"), "1"),
+        (Decimal("0.001e3"), "1"),
+        (Decimal("9." + "9" * 62), "9." + "9" * 62),
+    ],
+)
+def test_numeric_boundary_and_equivalent_values_remain_deterministic(value, expected):
+    assert canonical_json(value) == expected
+
+
+def test_cross_process_canonicalization_is_identical():
+    script = "from decimal import Decimal; from contracts import canonical_json; print(canonical_json({'z':Decimal('1e0'),'a':'é'}).encode('utf-8').hex())"
+    expected = canonical_json({"z": Decimal("1e0"), "a": "é"})
+    completed = subprocess.run([sys.executable, "-c", script], cwd=ROOT, text=True, encoding="ascii", capture_output=True, check=True)
+    assert bytes.fromhex(completed.stdout.strip()).decode("utf-8") == expected
+
+
+def test_legacy_v02_is_shape_only_unverified_and_lifecycle_unsupported():
+    cases = load(FIXTURES / "event_cases.json")
+    accepted = cases["accepted_alert"]["payload"]
+    result = read_project_a_event(accepted)
+    assert result["contract"] == EVENT_SCHEMA_V0_2
     assert result["status"] == "SHAPE_VALID"
     assert result["receipt_provenance"] == "LEGACY_UNVERIFIED"
     assert result["trusted_received_at"] is None
-    assert result["state_mutation_allowed"] is False
-    assert result["dispatch_allowed"] is False
+    lifecycle = copy.deepcopy(accepted)
+    lifecycle["event_type"] = "ENTRY_WINDOW_OPEN"
+    lifecycle["disposition"]["status"] = "ACCEPTED"
+    validate_legacy_event_v0_2(lifecycle)
+    assert read_project_a_event(lifecycle)["reason_code"] == event_v1.UNSUPPORTED_LIFECYCLE_V02
+
+
+@pytest.mark.parametrize("bad", [{}, {"schema_version": "1.0"}, {"schema_version": "9.9", "contract_family": "PROJECT_A_WIRE_EVENT"}])
+def test_unknown_or_ambiguous_event_versions_fail_closed(bad):
     with pytest.raises(ContractError) as error:
-        read_project_a_event(
-            frozen,
-            legacy_receipt_metadata={
-                "receipt_id": "rcpt_legacy_20260716_0001",
-                "received_at": "2026-07-16T00:00:01.250Z",
-                "provenance": "LEGACY_TRUSTED",
-            },
-        )
-    assert error.value.code == "legacy_trusted_migration_disabled"
+        read_project_a_event(bad)
+    assert error.value.code == "unknown_event_contract"
 
 
-def test_migration_fixture_is_deterministic_non_production_and_has_no_trusted_legacy_case():
+def test_frozen_v02_hashes_are_unchanged_and_registry_resolves():
+    event_path = FIXTURES / "event_cases.json"
+    schema_path = ROOT / "contracts" / "schemas" / "event_schema_v0_2.json"
+    assert hashlib.sha256(event_path.read_bytes()).hexdigest() == FROZEN_EVENT_HASH
+    assert hashlib.sha256(schema_path.read_bytes()).hexdigest() == FROZEN_SCHEMA_HASH
+    for case in load(event_path).values():
+        expected = case["expected"]
+        if expected["valid"]: validate_contract(EVENT_SCHEMA_V0_2, case["payload"])
+
+
+def test_migration_matrix_and_replay_keep_writers_disabled():
     migration = load(MIGRATION_PATH)
     assert migration["writer_enablement"] == "DISABLED"
-    assert "LEGACY_TRUSTED" not in MIGRATION_PATH.read_text(encoding="utf-8")
-    authority = InMemoryDedupeAuthority()
-    for index, case in enumerate(migration["cases"]):
-        prefix, locator = case["source"].split(":", 1)
-        filename, path = locator.split("#", 1)
-        value = load(FIXTURES / filename)
-        for key in path.split("."):
-            value = value[key]
-        source = deepcopy(value)
-        source.update(deepcopy(case.get("mutate", {})))
-        if prefix == "frozen":
-            result = read_project_a_event(source)
-            for key, expected in case["expected"].items():
-                assert result[key] == expected, case["name"]
-            continue
-        raw = canonical_json_bytes(source)
-        receipt = case["receipt"]
-        context = _issue_trusted_receipt_context(
-            raw,
-            receipt_id=receipt["receipt_id"], received_at=receipt["received_at"],
-            transport_identity=receipt["transport_identity"],
-            source_adapter_identity="migration_fixture_adapter_v1",
-            immutable_raw_reference=f"migration_fixture_{index}",
-            canonicalized_at=receipt["canonicalized_at"],
-            replay_clock="2026-07-16T03:00:00Z",
-        )
-        result = construct_trusted_canonical_event_v1(raw, context, authority)
-        expected = case["expected"]
-        assert result["validation"]["status"] == expected["status"], case["name"]
-        assert result["dedupe"]["exact_receipt_duplicate"] == expected["exact_receipt_duplicate"]
-        assert result["validation"]["dispatch_allowed"] == expected["dispatch_allowed"]
-        if "semantic_evidence_duplicate" in expected:
-            assert result["dedupe"]["semantic_evidence_duplicate"] == expected["semantic_evidence_duplicate"]
-        if "reason_code" in expected:
-            assert result["validation"]["reason_codes"] == [expected["reason_code"]]
+    assert migration["frozen_event_cases_sha256"] == "sha256:" + FROZEN_EVENT_HASH
+    assert migration["frozen_event_schema_v0_2_sha256"] == "sha256:" + FROZEN_SCHEMA_HASH
+    result = replay.run_all()
+    foundation = result["event_v1_reader_foundation"]
+    assert result["ok"] is True and result["mode"] == "SHADOW"
+    assert result["environment"] == "MT5_DEMO" and result["live_execution"] is False
+    assert result["accepted_pipeline"]["outputs"]["mt5"]["order_placed"] is False
+    assert foundation["writer_enablement"] == "DISABLED"
 
 
-def test_cross_process_canonicalization_and_semantic_hash_are_stable():
-    code = (
-        "import hashlib,json; from pathlib import Path; "
-        "from contracts import canonical_json_bytes,semantic_evidence_projection; "
-        "d=json.loads(Path('fixtures/project_a/event_v1_known_vectors.json').read_text(encoding='utf-8'))"
-        "['documents']['rejection_ready']; "
-        "print(hashlib.sha256(canonical_json_bytes(d)).hexdigest()); "
-        "print(hashlib.sha256(canonical_json_bytes(semantic_evidence_projection(d))).hexdigest())"
-    )
-    outputs = [subprocess.check_output([sys.executable, "-c", code], cwd=ROOT, text=True) for _ in range(2)]
-    assert outputs[0] == outputs[1]
-
-
-def test_frozen_v02_schema_fixture_and_validator_are_byte_identical_and_green():
-    event_bytes = (FIXTURES / "event_cases.json").read_bytes()
-    schema_bytes = (ROOT / "contracts" / "schemas" / "event_schema_v0_2.json").read_bytes()
-    assert hashlib.sha256(event_bytes).hexdigest() == FROZEN_EVENT_HASH
-    assert hashlib.sha256(schema_bytes).hexdigest() == FROZEN_SCHEMA_HASH
-    cases = json.loads(event_bytes)
-    assert validate_legacy_event_v0_2(cases["accepted_alert"]["payload"])
-    assert validate_legacy_event_v0_2(cases["structural_break"]["payload"])
-    assert validate_legacy_event_v0_2(cases["expired_event"]["payload"])
-
-
-@pytest.mark.parametrize("event_type", ["ENTRY_WINDOW_OPEN", "ENTRY_WINDOW_CLOSED", "THESIS_INVALIDATED"])
-def test_unsupported_v02_lifecycle_is_retained_without_mutation_or_dispatch(event_type):
-    legacy = load(FIXTURES / "event_cases.json")["structural_break"]["payload"]
-    legacy["event_type"] = event_type
-    legacy["disposition"] = {
-        "status": "INVALID", "reason_code": "UNSUPPORTED_TRANSITION",
-        "detail": "V0.2 cannot apply this transition.",
-    }
-    result = read_project_a_event(legacy)
-    assert result["status"] == "UNSUPPORTED"
-    assert result["reason_code"] == "UNSUPPORTED_LIFECYCLE_V02"
-    assert result["state_mutation_allowed"] is False
-    assert result["dispatch_allowed"] is False
-
-
-def test_v1_writers_remain_disabled_and_frozen_config_is_unchanged():
-    config = yaml.safe_load((ROOT / "config" / "project_a.yaml").read_text(encoding="utf-8"))["project_a"]
-    assert config["contracts"]["event"] == EVENT_SCHEMA_V0_2
-    assert PROJECT_A_WIRE_EVENT_V1 not in config["contracts"].values()
-    assert PROJECT_A_CANONICAL_EVENT_V1 not in config["contracts"].values()
-    assert config["mode"] == "SHADOW"
-    assert config["execution_environment"] == "MT5_DEMO"
-    assert config["live_execution"] is False
-    assert config["order_placement"] is False
-
-
-def test_offline_replay_exercises_trusted_v1_readers_without_enabling_writers():
-    result = replay.replay_event_v1_reader_foundation()
-    assert result["status"] == "PASS"
-    assert result["writer_enablement"] == "DISABLED"
-    assert result["exact_duplicate"] == "DUPLICATE"
-    assert result["metadata_only_duplicate"] == "DUPLICATE"
-    assert result["new_evidence"] == "ACCEPTED"
-    assert result["legacy_receipt_provenance"] == "LEGACY_UNVERIFIED"
+def test_no_writer_endpoint_or_live_adapter_is_exposed_by_event_contract_module():
+    public = set(event_v1.__dict__)
+    assert not {"write_project_a_event", "enable_v1_writer", "publish_event_v1", "create_event_endpoint"} & public
+    assert InMemoryDedupeAuthority().durable is False

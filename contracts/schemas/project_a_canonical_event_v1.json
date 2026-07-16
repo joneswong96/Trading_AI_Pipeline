@@ -60,7 +60,7 @@
       "required": ["canonicalized_at", "validator_version", "receipt_provenance", "immutable_raw_reference", "replay_clock", "migration"],
       "properties": {
         "canonicalized_at": {"$ref": "#/$defs/utc"},
-        "validator_version": {"const": "project-a-event-v1/1.1"},
+        "validator_version": {"const": "project-a-event-v1/1.2"},
         "receipt_provenance": {"const": "TRUSTED_INGRESS"},
         "immutable_raw_reference": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{2,119}$"},
         "replay_clock": {"$ref": "#/$defs/nullableUtc"},

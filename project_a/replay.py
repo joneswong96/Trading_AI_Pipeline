@@ -18,12 +18,12 @@ from contracts import (
     canonical_json,
     canonical_json_bytes,
     InMemoryDedupeAuthority,
-    construct_trusted_canonical_event_v1,
+    process_wire_event_v1_receipt,
     read_project_a_event,
     semantic_evidence_projection,
     validate_contract,
 )
-from contracts.event_v1 import _issue_trusted_receipt_context
+from contracts._trusted_ingress import issue_replay_receipt_context
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "fixtures" / "project_a"
@@ -149,10 +149,10 @@ def replay_event_v1_reader_foundation() -> dict:
 
     authority = InMemoryDedupeAuthority()
 
-    def trusted(name, receipt_id, received_at, transport_identity, canonicalized_at):
+    def processed(name, receipt_id, received_at, transport_identity, canonicalized_at):
         wire = vectors["documents"][name]
         raw = canonical_json_bytes(wire)
-        context = _issue_trusted_receipt_context(
+        context = issue_replay_receipt_context(
             raw,
             receipt_id=receipt_id,
             received_at=received_at,
@@ -162,24 +162,27 @@ def replay_event_v1_reader_foundation() -> dict:
             canonicalized_at=canonicalized_at,
             replay_clock="2026-07-16T02:00:00Z",
         )
-        return construct_trusted_canonical_event_v1(raw, context, authority)
+        result = process_wire_event_v1_receipt(raw, context, authority)
+        if result.canonical_document is None:
+            raise ReplayFailure(f"{name}: receipt processing failed: {result.reason_code}")
+        return result.canonical_document.document
 
     baseline_wire = vectors["documents"]["rejection_ready"]
-    baseline = trusted(
+    baseline = processed(
         "rejection_ready", "rcpt_replay_20260716_1001", "2026-07-16T01:01:01.250Z",
         "offline_replay_request_1001", "2026-07-16T01:01:01.300Z",
     )
-    exact = trusted(
+    exact = processed(
         "rejection_ready", "rcpt_replay_20260716_1002", "2026-07-16T01:01:02Z",
         "offline_replay_request_1001", "2026-07-16T01:01:02.100Z",
     )
     noisy_wire = vectors["documents"]["rejection_metadata_changed"]
-    noisy = trusted(
+    noisy = processed(
         "rejection_metadata_changed", "rcpt_replay_20260716_1003", "2026-07-16T01:01:02.250Z",
         "offline_replay_request_1003", "2026-07-16T01:01:02.300Z",
     )
     new_wire = vectors["documents"]["rejection_new_reaction"]
-    new_evidence = trusted(
+    new_evidence = processed(
         "rejection_new_reaction", "rcpt_replay_20260716_1004", "2026-07-16T01:02:01.250Z",
         "offline_replay_request_1004", "2026-07-16T01:02:01.300Z",
     )

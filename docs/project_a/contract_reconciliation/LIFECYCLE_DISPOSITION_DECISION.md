@@ -50,9 +50,14 @@ Canonical Event 1.0 reports whether Session 2 applied it. Do not overload one
 The reader foundation never permits a V1 lifecycle state mutation unless symbol,
 AOI, SNR identity, hypothesis, and setup origin produce a verified canonical
 `setup_id`. Missing identity yields `REJECTED / MISSING_CANONICAL_SETUP_IDENTITY`,
-`state_mutation_allowed=false`, and `dispatch_allowed=false`, while retaining the
-trusted raw receipt and validation audit. Receipt, transport, retry, machine, or
-random values never enter setup identity.
+`canonical_document=null`, `state_mutation_allowed=false`, and
+`dispatch_allowed=false`, while retaining the trusted raw receipt and processing
+audit. Caller-supplied, foreign, receipt-, retry-, machine-, random-, or
+contradictory setup identities yield `INVALID_CANONICAL_SETUP_IDENTITY`. Receipt,
+transport, retry, machine, or random values never enter derived setup identity.
+Even a valid derived setup ID authorizes no mutation until fresh point-of-use
+verification binds it to the exact bytes, receipt context, current committed
+transaction, and `STATE_MUTATION` action.
 
 The future contract should explicitly define:
 

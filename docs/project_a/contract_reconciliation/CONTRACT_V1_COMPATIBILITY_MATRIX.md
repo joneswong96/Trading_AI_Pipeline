@@ -2,7 +2,7 @@
 
 Status: **Reader-first foundation; all V1 writers disabled**
 
-Correction base: `14b0c804c9e8c2c52164381eb793d0e8c17dbcba`
+Correction-2 base: `f6b0eab7c03c7c301ae4993b34b7ebdd52978c89`
 
 ## Reader and writer status
 
@@ -10,7 +10,7 @@ Correction base: `14b0c804c9e8c2c52164381eb793d0e8c17dbcba`
 |---|---|---|---|---|
 | Frozen `EVENT_SCHEMA_V0_2` | Enabled, unchanged shape | Existing frozen profile only; no change here | Always `LEGACY_UNVERIFIED`; caller metadata cannot promote it | None from an ordinary read |
 | `PROJECT_A_WIRE_EVENT_V1` | Enabled for validation/recorded replay | **Disabled / not implemented** | Forbidden | None; producer evidence only |
-| `PROJECT_A_CANONICAL_EVENT_V1` | Shape reader plus explicit trusted verifier | **Disabled / not connected to Session 2** | Exact bytes + internal receipt context required | Runtime wrapper only after durable dedupe verification |
+| `PROJECT_A_CANONICAL_EVENT_V1` | Shape reader plus receipt processor and point-of-use verifier | **Disabled / not connected to Session 2** | Exact bytes + private-ingress context required | One intended action only after fresh current-transaction verification |
 | Unknown/ambiguous family or version | Rejected | Disabled | None | None |
 
 No config selects a V1 writer. `config/project_a.yaml` remains pinned to
@@ -23,9 +23,11 @@ No config selects a V1 writer. `config/project_a.yaml` remains pinned to
   Event 0.2 is the sole exception because its frozen shape predates
   `contract_family`; it is recognized only as `schema_version=0.2` with no family.
 - Exact bounded Wire bytes are hashed before UTF-8 decode/strict JSON parse.
-  Shape validation grants no authority. Trusted construction/verifying recompute
-  receipt, content/semantic hashes, canonical/setup IDs, dedupe, validation,
-  permissions, execution profile, and audit from non-JSON authority inputs.
+  Shape validation and processing results grant no authority. Point-of-use
+  verification recomputes receipt, content/semantic hashes, canonical/setup IDs,
+  dedupe, validation, permissions, execution profile, and audit from exact bytes
+  plus the current receipt transaction. No class, marker, wrapper, `isinstance`,
+  copy, pickle, subclass, or caller field is a bearer credential.
 - `canonical_content_hash` is SHA-256 over canonical UTF-8 Wire V1 bytes.
   `raw_content_hash` is SHA-256 over exact received bytes.
 - Exact receipt dedupe keys `(transport_identity, canonical_content_hash)`, where
@@ -38,7 +40,24 @@ No config selects a V1 writer. `config/project_a.yaml` remains pinned to
   transport, machine identity, and randomness do not participate.
 - Canonical JSON is UTF-8, sorted-key, compact JSON with preserved array order,
   lowercase booleans/null, byte-preserving Unicode (no NFC), and finite normalized
-  decimal numbers. It is a Project A policy, not a claim of RFC 8785 compliance.
+  decimal numbers. Limits are 64 significant digits, 10,000 absolute exponent
+  and adjusted exponent, and 2,048 fixed-form characters, checked before render.
+  It is a Project A policy, not a claim of RFC 8785 compliance.
+
+## Processing and authority surfaces
+
+| Surface | Meaning | Authority |
+|---|---|---|
+| Legacy V0.2 read dictionary | Frozen shape/compatibility result | None |
+| `ParsedWireEventV1` | Parsed and shape-valid Wire data | None |
+| `CanonicalEventV1Document` | Canonical schema-shaped data | None |
+| `ReceiptProcessingResultV1` | Auditable receipt outcome, optionally with Canonical data | None |
+| `CanonicalVerificationResultV1` | Fresh one-action result bound to exact bytes/context/open committed transaction | One-time consumption by that transaction only |
+
+The replay-only issuer is isolated in `contracts._trusted_ingress` and is not a
+public export; a production issuer is absent. Same-process hostile Python is not
+an isolation boundary. Future production ingress/dedupe components require a
+durable adapter and an appropriate process/security boundary.
 
 ## Lifecycle compatibility
 
@@ -52,6 +71,10 @@ No config selects a V1 writer. `config/project_a.yaml` remains pinned to
 
 Wire/Canonical V1 can represent explicit entry-window and thesis invalidation
 evidence, but no Session 1 writer may emit it and no runtime consumer is enabled.
+Missing/null origin, AOI, hypothesis, or SNR identity yields an auditable
+`ReceiptProcessingResultV1(REJECTED, MISSING_CANONICAL_SETUP_IDENTITY)` with
+`canonical_document=null`. Caller-, receipt-, retry-, machine-, random-, foreign-,
+or contradictory setup identities yield `INVALID_CANONICAL_SETUP_IDENTITY`.
 
 ## Migration and replay
 
@@ -61,12 +84,13 @@ evidence, but no Session 1 writer may emit it and no runtime consumer is enabled
    `received_at` is never promoted and caller receipt dictionaries are rejected.
 3. `LEGACY_TRUSTED` has no enabled API. A future internal migration adapter must
    bind immutable stored bytes/hash, source identity, deterministic record, and audit.
-4. Wire-to-Canonical V1 conversion requires exact raw UTF-8 JSON bytes and an
-   actual trusted receipt clock. Historical receipt time is never fabricated.
+4. Wire receipt processing requires exact raw UTF-8 JSON bytes, an actual receipt
+   clock, and one atomic transaction covering receipt, both dedupe reservations,
+   decision persistence, and commit. Historical receipt time is never fabricated.
 5. Replay may use an explicit replay clock, but it remains audit metadata and
    cannot become historical `received_at`.
 6. Migration fixtures are non-production, make no state change, and exercise
-   unverified legacy read, trusted V1 construction, exact duplicate,
+   unverified legacy read, V1 receipt processing, exact duplicate,
    metadata-only semantic duplicate, genuine evidence change, and unsupported
    legacy lifecycle retention.
 
@@ -74,7 +98,7 @@ evidence, but no Session 1 writer may emit it and no runtime consumer is enabled
 
 Unknown/ambiguous versions, malformed/non-UTF-8/BOM/duplicate-key/trailing-data
 raw JSON, byte/context mismatch, producer-supplied authority, missing/unavailable
-dedupe, unsafe profiles, provisional HTF Analysis Ready evidence, invalid geometry,
+dedupe/transaction failures, unsafe profiles, provisional HTF Analysis Ready evidence, invalid geometry,
 non-finite values, reserved/unknown extensions, every trusted-field tamper, missing
 lifecycle setup identity, and unsupported V0.2 mutation all fail before dispatch.
 
