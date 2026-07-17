@@ -53,6 +53,7 @@ class ChartState:
     modal_blocking: bool = False
     disconnected: bool = False
     loading: bool = False
+    header_identity_evidence: dict | None = None
 
 
 def verify_endpoint(profile: CaptureProfile, endpoint: EndpointInfo) -> None:
@@ -152,6 +153,7 @@ def verify_chart_state(profile: CaptureProfile, authority: AnalysisAuthority,
         "required_timeframes_available": True,
         "streaming_verified": True,
         "source_bar_covered": True,
+        "header_identity_evidence": state.header_identity_evidence or {},
     }
 
 

@@ -18,9 +18,151 @@ from .profile import CaptureProfile, normalized_chart_url
 TF_TO_TV = {"5s": "5S", "1m": "1", "5m": "5", "15m": "15", "30m": "30"}
 TV_TO_TF = {value: key for key, value in TF_TO_TV.items()}
 
+_HEADER_SCOPES = {"active_chart_header", "active_chart_legend"}
+
+
+def normalize_header_symbol(raw: str) -> str:
+    """Normalize only a complete, visible symbol identity; labels like ``Gold`` fail closed."""
+    value = " ".join(str(raw or "").upper().split())
+    if "GOLD SPOT" in value and re.search(r"U\.?\s*S\.?\s*DOLLAR", value):
+        return "XAUUSD"
+    match = re.search(r"(?:^|[^A-Z0-9])([A-Z]{3}USD)(?:$|[^A-Z0-9])", value)
+    return match.group(1) if match else ""
+
+
+def normalize_header_feed(raw: str) -> str:
+    """Normalize a complete venue identity without inferring one from symbol data."""
+    value = " ".join(str(raw or "").upper().split())
+    if re.search(r"\bIC\s*MARKETS\b", value) or "ICMARKETS" in value:
+        return "ICMARKETS"
+    venue = re.search(r"(?:^|[^A-Z0-9_])([A-Z][A-Z0-9_]{2,}):[A-Z0-9_]+", value)
+    if venue:
+        return venue.group(1)
+    return value if re.fullmatch(r"[A-Z][A-Z0-9_]{2,}", value) else ""
+
+
+def normalize_header_timeframe(raw: str) -> str:
+    """Normalize the five approved TradingView display forms, including legacy combined labels."""
+    value = " ".join(str(raw or "").upper().split())
+    exact = {
+        "5S": "5s", "S5": "5s", "5 SEC": "5s", "5 SECONDS": "5s",
+        "1": "1m", "1M": "1m", "M1": "1m", "1 MIN": "1m", "1 MINUTE": "1m",
+        "5": "5m", "5M": "5m", "M5": "5m", "5 MIN": "5m", "5 MINUTES": "5m",
+        "15": "15m", "15M": "15m", "M15": "15m", "15 MIN": "15m", "15 MINUTES": "15m",
+        "30": "30m", "30M": "30m", "M30": "30m", "30 MIN": "30m", "30 MINUTES": "30m",
+    }
+    if value in exact:
+        return exact[value]
+    patterns = (
+        (r"(?<![A-Z0-9])5\s*(?:S|SEC(?:OND)?S?)(?![A-Z0-9])", "5s"),
+        (r"(?<![A-Z0-9])30\s*(?:M|MIN(?:UTE)?S?)?(?![A-Z0-9])", "30m"),
+        (r"(?<![A-Z0-9])15\s*(?:M|MIN(?:UTE)?S?)?(?![A-Z0-9])", "15m"),
+        (r"(?<![A-Z0-9])5\s*(?:M|MIN(?:UTE)?S?)?(?![A-Z0-9])", "5m"),
+        (r"(?<![A-Z0-9])1\s*(?:M|MIN(?:UTE)?S?)?(?![A-Z0-9])", "1m"),
+    )
+    matches = {timeframe for pattern, timeframe in patterns if re.search(pattern, value)}
+    return next(iter(matches)) if len(matches) == 1 else ""
+
+
+def resolve_header_identity(evidence: dict | None) -> tuple[str, str, str, dict]:
+    """Resolve an independent active-chart header channel and reject ambiguous or unrelated DOM."""
+    evidence = evidence if isinstance(evidence, dict) else {}
+    declared_status = evidence.get("status")
+    chart_region_count = evidence.get("chart_region_count")
+    audit = {
+        "declared_status": declared_status or "MISSING",
+        "strategy": evidence.get("strategy") or "NONE",
+        "chart_region_count": chart_region_count,
+        "accepted_candidate_count": 0,
+        "resolution_status": "MISSING",
+    }
+    if declared_status != "OK" or chart_region_count != 1:
+        audit["resolution_status"] = "AMBIGUOUS" if declared_status == "AMBIGUOUS" or (
+            isinstance(chart_region_count, int) and chart_region_count > 1
+        ) else "MISSING"
+        return "", "", "", audit
+
+    candidates = [
+        item for item in evidence.get("candidates", [])
+        if isinstance(item, dict) and item.get("visible") is True and item.get("scope") in _HEADER_SCOPES
+    ]
+    audit["accepted_candidate_count"] = len(candidates)
+
+    def values(kind: str, normalizer) -> set[str]:
+        normalized = set()
+        for item in candidates:
+            if item.get("kind") not in {kind, "combined"}:
+                continue
+            value = normalizer(item.get("raw", ""))
+            if value:
+                normalized.add(value)
+        return normalized
+
+    symbols = values("symbol", normalize_header_symbol)
+    feeds = values("feed", normalize_header_feed)
+    timeframes = values("timeframe", normalize_header_timeframe)
+    audit["resolved_value_counts"] = {
+        "symbol": len(symbols), "feed": len(feeds), "timeframe": len(timeframes),
+    }
+    if any(len(items) > 1 for items in (symbols, feeds, timeframes)):
+        audit["resolution_status"] = "AMBIGUOUS"
+    elif all(len(items) == 1 for items in (symbols, feeds, timeframes)):
+        audit["resolution_status"] = "OK"
+    symbol = next(iter(symbols)) if len(symbols) == 1 else ""
+    feed = next(iter(feeds)) if len(feeds) == 1 else ""
+    timeframe = next(iter(timeframes)) if len(timeframes) == 1 else ""
+    return symbol, feed, timeframe, audit
+
 _STATE_JS = r"""(function(){
+  function visible(node){
+    if(!node || !node.isConnected || node.getClientRects().length===0) return false;
+    var style=window.getComputedStyle(node);
+    return style.visibility!=='hidden' && style.display!=='none';
+  }
+  function text(node){ return ((node && (node.innerText||node.textContent))||'').trim(); }
+  function candidate(kind, channel, scope, node){
+    return {kind:kind, channel:channel, scope:scope, raw:text(node), visible:visible(node)};
+  }
+  function inspectHeader(){
+    var regions=Array.from(document.querySelectorAll('[role="region"][aria-label^="Chart #"]')).filter(visible);
+    var evidence={status:'MISSING', strategy:'NONE', chart_region_count:regions.length,
+      old_selector_visible_matches:0, candidates:[], supplementary:[]};
+    if(regions.length!==1){ evidence.status=regions.length>1?'AMBIGUOUS':'MISSING'; return evidence; }
+    var region=regions[0];
+    var symbols=Array.from(region.querySelectorAll('button[aria-label="Change symbol"]')).filter(visible);
+    var intervals=Array.from(region.querySelectorAll('button[aria-label="Change interval"]')).filter(visible);
+    symbols.forEach(function(node){ evidence.candidates.push(candidate('symbol','accessible_header_controls','active_chart_header',node)); });
+    intervals.forEach(function(node){ evidence.candidates.push(candidate('timeframe','accessible_header_controls','active_chart_header',node)); });
+    var feeds=[];
+    if(intervals.length===1){
+      var intervalWrap=intervals[0].closest('[title="Change interval"]');
+      var group=intervalWrap && intervalWrap.parentElement;
+      if(group){
+        var children=Array.from(group.children), index=children.indexOf(intervalWrap);
+        feeds=children.slice(index+1).filter(function(node){ return visible(node) && text(node); });
+      }
+    }
+    feeds.forEach(function(node){ evidence.candidates.push(candidate('feed','accessible_header_controls','active_chart_header',node)); });
+    Array.from(region.querySelectorAll('canvas[aria-label^="Chart for "]')).filter(visible).forEach(function(node){
+      evidence.supplementary.push({kind:'canvas_label', channel:'accessible_canvas_label',
+        scope:'active_chart_canvas', raw:node.getAttribute('aria-label')||'', visible:true});
+    });
+    if(symbols.length || intervals.length){
+      evidence.strategy='ACCESSIBLE_HEADER_CONTROLS';
+      evidence.status=(symbols.length===1 && intervals.length===1 && feeds.length===1)?'OK':
+        ((symbols.length>1 || intervals.length>1 || feeds.length>1)?'AMBIGUOUS':'MISSING');
+      return evidence;
+    }
+    var old=Array.from(region.querySelectorAll('[data-name="legend-source-title"], [data-name="legend-source-description"]')).filter(visible);
+    evidence.old_selector_visible_matches=old.length;
+    old.forEach(function(node){ evidence.candidates.push(candidate('combined','legacy_data_name','active_chart_legend',node)); });
+    evidence.strategy=old.length?'LEGACY_DATA_NAME':'NONE';
+    evidence.status=old.length===1?'OK':(old.length>1?'AMBIGUOUS':'MISSING');
+    return evidence;
+  }
   var result={page_ready:document.readyState==='complete', chart_count:0, symbol:null,
-    interval:null, last_bar_epoch:null, can_switch:false, header_text:'', data_status:'unknown'};
+    interval:null, last_bar_epoch:null, can_switch:false, data_status:'unknown',
+    header_identity:inspectHeader()};
   try {
     var api=window.TradingViewApi; result.chart_count=api.chartsCount();
     if(result.chart_count!==1) return result;
@@ -29,8 +171,6 @@ _STATE_JS = r"""(function(){
     result.symbol=si?(si.pro_name||si.full_name||null):null;
     result.interval=String(ms.interval()); result.can_switch=typeof ch.setResolution==='function';
     if(last>=0){ var v=bars.valueAt(last); result.last_bar_epoch=v?v[0]:null; result.data_status='streaming'; }
-    var legend=document.querySelector('[data-name="legend-source-title"], [data-name="legend-source-description"]');
-    result.header_text=legend?(legend.innerText||legend.textContent||''):'';
   } catch(e){ result.error=String(e).slice(0,180); }
   return result;
 })()"""
@@ -156,17 +296,15 @@ class PlaywrightPinnedDriver(AbstractContextManager):
         modal = any(marker in lowered for marker in ("connection lost", "reconnecting", "session expired"))
         structured = raw.get("symbol") or ""
         feed, _, symbol = structured.partition(":")
-        header_tokens = set(re.findall(r"[A-Z0-9_]+", (raw.get("header_text") or "").upper()))
         observed_tf = TV_TO_TF.get(str(raw.get("interval")), "")
+        header_symbol, header_feed, header_timeframe, header_audit = resolve_header_identity(
+            raw.get("header_identity")
+        )
         epoch = raw.get("last_bar_epoch")
         if not isinstance(epoch, (int, float)):
             raise Session3Error("CHART_NOT_READY", "structured last bar timestamp is unavailable")
         last_bar = datetime.fromtimestamp(epoch, tz=timezone.utc)
         layout_id = normalized_chart_url(self._page.url).rstrip("/").split("/")[-1]
-        tf_header_tokens = {
-            "5s": {"5S", "S5"}, "1m": {"1M", "M1"}, "5m": {"5M", "M5"},
-            "15m": {"15M", "M15"}, "30m": {"30M", "M30"},
-        }.get(observed_tf, set())
         return ChartState(
             page_ready=raw.get("page_ready") is True,
             authenticated=auth,
@@ -175,11 +313,11 @@ class PlaywrightPinnedDriver(AbstractContextManager):
             chart_count=int(raw.get("chart_count") or 0),
             structured_symbol=structured,
             canonical_symbol=symbol,
-            header_symbol=self.profile.symbol if self.profile.symbol in header_tokens else "",
+            header_symbol=header_symbol,
             broker_feed=feed,
-            header_feed=self.profile.broker_feed if self.profile.broker_feed in header_tokens else "",
+            header_feed=header_feed,
             timeframe=observed_tf,
-            header_timeframe=observed_tf if header_tokens.intersection(tf_header_tokens) else "",
+            header_timeframe=header_timeframe,
             available_timeframes=self.profile.required_timeframes if raw.get("can_switch") else (),
             data_status=str(raw.get("data_status")),
             last_bar_at=last_bar,
@@ -187,6 +325,10 @@ class PlaywrightPinnedDriver(AbstractContextManager):
             modal_blocking=modal,
             disconnected="connection lost" in lowered,
             loading="loading chart" in lowered,
+            header_identity_evidence={
+                "raw": raw.get("header_identity") or {},
+                "resolution": header_audit,
+            },
         )
 
     def switch_and_wait(self, timeframe: str, *, timeout_seconds: float = 15.0) -> ChartState:
