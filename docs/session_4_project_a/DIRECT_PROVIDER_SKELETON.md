@@ -29,3 +29,8 @@ upload, or external output path is present in the skeleton.
 The next gate is a separate provider/model/authentication/runtime-policy
 selection and approval. Until that gate is accepted, the direct-provider
 runtime must remain disabled and no live smoke test is authorized.
+
+Provider-policy status: **UNAPPROVED_CANDIDATE**. See
+[`PROVIDER_SELECTION_DECISION.md`](PROVIDER_SELECTION_DECISION.md) and
+[`DIRECT_PROVIDER_RUNTIME_LOCK.md`](DIRECT_PROVIDER_RUNTIME_LOCK.md); neither
+document approves or enables the runtime.
