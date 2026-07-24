@@ -101,7 +101,7 @@ def test_liq_touch_starts_research_and_compiles_complete_capture(sources):
     }
     assert len(request.screenshot_requests) == 5
     macd = [item for item in request.structured_reads if item.read_kind == "STANDARD_MACD"]
-    assert len(macd) == 2
+    assert len(macd) == 3
     assert all(item.indicator_parameters == (12, 26, 9) for item in macd)
     assert all(item.closed_bars_only is True for item in macd)
 
@@ -152,6 +152,7 @@ def test_intraday_timeframes_are_split_across_exact_9333_layout_identities(sourc
     }
     assert observed == {
         ("CLOSED_OHLC", ("5m",)): ("xau_intraday", "cpPWuLlN"),
+        ("STANDARD_MACD", ("1m",)): ("xau_intraday", "cpPWuLlN"),
         ("STANDARD_MACD", ("5m",)): ("xau_intraday", "cpPWuLlN"),
         ("CLOSED_OHLC", ("15m", "30m")): ("xau_30m_15m", "avpCVaw2"),
         ("STANDARD_MACD", ("15m", "30m")): ("xau_30m_15m", "avpCVaw2"),
@@ -165,7 +166,7 @@ def test_volume_panes_are_visual_context_only(sources):
         assert all(chart_types[timeframe] == "standard_candles" for timeframe in item.timeframes)
     visual_roles = {item.source.role for item in request.screenshot_requests}
     assert {"xau_intraday", "xau_htf"} <= visual_roles
-    assert sources["xau_intraday"].chart_types == ("volume_candles", "standard_candles")
+    assert sources["xau_intraday"].chart_types == ("standard_candles", "standard_candles")
     assert sources["xau_htf"].chart_types == (
         "volume_candles", "volume_candles", "volume_candles",
     )

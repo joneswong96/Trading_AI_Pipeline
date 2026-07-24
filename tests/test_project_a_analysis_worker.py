@@ -294,15 +294,16 @@ def test_liq_creates_full_analysis_provider_request_and_materialised_story(tmp_p
     assert store.audit()["records"][-1]["action"] == "VALIDATED_GRADE_MATERIALISED"
 
 
-def test_intermediate_e1_intake_is_fail_closed_until_case_projection_exists(tmp_path):
+def test_e1_intake_projects_to_case_and_runs_incremental_review(tmp_path):
     path, clock, ingest, store, capture, provider, worker = make_system(tmp_path)
     assert ingest.receive(raw(liq())).accepted
     worker.tick()
     for number in (1, 2):
         clock.value = datetime(2026, 7, 20, 1, 2, 20 + number, tzinfo=timezone.utc)
         assert ingest.receive(raw(e1(number))).accepted
-        assert worker.tick()["processed"] == 0
-    assert [call[0]["stage"] for call in provider.calls] == ["LIQ_BASELINE"]
+        assert worker.tick()["processed"] == 1
+    assert [call[0]["stage"] for call in provider.calls] == ["LIQ_BASELINE", "E1_DELTA", "E1_DELTA"]
+    assert [call[0]["e1_count"] for call in provider.calls] == [0, 1, 2]
 
 
 def test_e1_before_liq_is_quarantined_without_story_or_provider(tmp_path):
@@ -531,7 +532,7 @@ def test_one_request_approval_is_bound_to_job_and_manifest(tmp_path):
     assert provider.calls == []
 
 
-def test_failed_baseline_has_no_intermediate_e1_provider_path(tmp_path):
+def test_failed_baseline_blocks_e1_provider_but_preserves_its_captured_chain_record(tmp_path):
     path, clock, ingest, store, capture, provider, worker = make_system(tmp_path)
     ingest.receive(raw(liq()))
     failed = FakeProvider(ProviderFailure("MODEL_TIMEOUT", "timeout", True))
@@ -543,18 +544,20 @@ def test_failed_baseline_has_no_intermediate_e1_provider_path(tmp_path):
     outcome = AnalysisWorker(store=store, capture=capture, provider=healthy,
                              worker_id="e1-blocked", clock=clock).tick()
     assert outcome["processed"] == 0 and healthy.calls == []
-    assert store.inspect_jobs("CAPTURED") == []
+    captured = store.inspect_jobs("CAPTURED")
+    assert len(captured) == 1 and captured[0]["stage"] == "E1_DELTA"
     assert store.active_story()["latest_materialised_state"] is None
 
 
-def test_intermediate_e1_events_do_not_create_jobs_across_workers(tmp_path):
+def test_e1_events_create_durable_capture_jobs_across_workers(tmp_path):
     path, clock, ingest, store, capture, provider, worker = make_system(tmp_path)
     ingest.receive(raw(liq()))
     worker.tick()
     for number in (1, 2):
         clock.value = datetime(2026, 7, 20, 1, 2, 20 + number, tzinfo=timezone.utc)
         assert ingest.receive(raw(e1(number))).accepted
-    assert store.claim_capture_job(worker_id="test-capture", at=clock()) is None
+    claimed = store.claim_capture_job(worker_id="test-capture", at=clock())
+    assert claimed is not None and claimed["stage"] == "E1_DELTA"
     assert store.claim_next(worker_id="worker-one", at=clock()) is None
 
 

@@ -13,7 +13,7 @@ from typing import Any, Mapping
 
 from contracts import PROJECT_A_GRADE_SCHEMA_V1, canonical_json, validate_contract
 from ingest.project_a.database import ProjectADatabase
-from project_a.case_contract import CASE_TERMINAL_STATES, CASE_TTL_SECONDS, case_creation_rejection
+from project_a.case_contract import CASE_TERMINAL_STATES, RENKO_MATERIAL_EVENTS, case_creation_rejection
 
 from .case_schema import ensure_case_schema
 from .schema import ensure_schema
@@ -103,8 +103,13 @@ def _bounded_story_context(conn: sqlite3.Connection, story_id: str) -> dict:
         "SELECT r.analysis_id,r.parent_analysis_id,r.completed_at,r.grade_json,j.stage,j.e1_count "
         "FROM project_a_analysis_results r JOIN project_a_analysis_jobs j "
         "ON j.analysis_id=r.analysis_id WHERE r.story_id=? "
-        "ORDER BY j.e1_count DESC,r.completed_at DESC LIMIT 6", (story_id,),
+        "ORDER BY j.e1_count ASC,r.completed_at ASC", (story_id,),
     ).fetchall()
+    # This is a bounded representation, never an arbitrary rolling window.
+    # Refuse a context that cannot be carried faithfully instead of dropping
+    # older completed analyses from the Case chain.
+    if len(analyses) > 128:
+        raise RuntimeError("story context exceeds the explicit 128-analysis safety bound")
     return {
         "story": dict(story) if story else None,
         "latest_materialised_state": (
@@ -126,7 +131,7 @@ def _bounded_story_context(conn: sqlite3.Connection, story_id: str) -> dict:
                 "completed_at": row["completed_at"],
                 "grade": json.loads(row["grade_json"]),
             }
-            for row in reversed(analyses)
+            for row in analyses
         ],
     }
 
@@ -141,7 +146,8 @@ def _e1_delta_evidence_request(conn: sqlite3.Connection, story_id: str) -> dict[
     baseline = json.loads(row["request_context_json"])["capture"]["accepted_request"]
     read_ids = {
         "read_9333_xau_current", "read_9333_xau_closed_ohlc_5m",
-        "read_9333_xau_macd_5m", "read_9333_renko_5s",
+        "read_9333_xau_macd_1m", "read_9333_xau_macd_5m",
+        "read_9333_xau_expansion_context_1m", "read_9333_renko_5s",
         "read_9333_xau_5s_price_action",
     }
     screenshot_ids = {"screenshot_9333_xau_intraday", "screenshot_9333_renko"}
@@ -219,7 +225,7 @@ def enqueue_analysis_trigger(
     event_id = str(canonical_event["canonical_event_id"])
     at = utc_z(recorded_at)
     if event_name.startswith("RENKO_"):
-        return {"queued": False, "reason": "CASE_PROJECTION_NOT_IMPLEMENTED"}
+        return project_renko_observation(conn, canonical_event=canonical_event, recorded_at=recorded_at)
     if event_name != "LIQ_TOUCH":
         return {"queued": False, "reason": "NOT_ANALYSIS_TRIGGER"}
 
@@ -252,7 +258,7 @@ def enqueue_analysis_trigger(
             "SELECT * FROM project_a_case_event_history WHERE case_id=? "
             "ORDER BY event_history_id DESC LIMIT 1", (prior["case_id"],),
         ).fetchone()
-        active = prior["status"] not in CASE_TERMINAL_STATES and prior["expires_at"] > at
+        active = prior["status"] not in CASE_TERMINAL_STATES
         if touch_count <= prior_event["touch_count"] or source_time <= prior_event["source_bar_time"]:
             same_identity = (touch_count == prior_event["touch_count"] and source_time == prior_event["source_bar_time"])
             same_facts = same_identity and fingerprint == prior_event["liquidity_fingerprint_sha256"]
@@ -288,7 +294,6 @@ def enqueue_analysis_trigger(
         generation = 1
 
     case_id, identity_sha256 = _case_identity(canonical_event, generation)
-    expires_at = utc_z(recorded_at + timedelta(seconds=CASE_TTL_SECONDS))
     story_id = _digest("story_", case_id)
     stage = "LIQ_BASELINE"
     capture_scope = "FULL_BASELINE"
@@ -328,10 +333,10 @@ def enqueue_analysis_trigger(
     context_json = canonical_json(request_context)
     conn.execute(
         "INSERT INTO project_a_cases(case_id,identity_sha256,generation,initial_canonical_event_id,"
-        "level_id,level_version,symbol,feed,opened_at,expires_at,status,case_version,created_at) "
-        "VALUES (?,?,?,?,?,?,? ,? ,?,?, 'BASELINE_PENDING',1,?)",
+        "level_id,level_version,symbol,feed,opened_at,status,case_version,created_at) "
+        "VALUES (?,?,?,?,?,?,? ,? ,?,'BASELINE_PENDING',1,?)",
         (case_id, identity_sha256, generation, event_id, level_id, level_version, "XAUUSD", "ICMARKETS",
-         at, expires_at, at),
+         at, at),
     )
     conn.execute(
         "INSERT INTO project_a_analysis_stories(story_id,liquidity_event_id,symbol,feed,"
@@ -367,7 +372,7 @@ def enqueue_analysis_trigger(
         (case_id, event_id, fingerprint, canonical_json(liquidity_event_facts), analysis_id, job_id, at),
     )
     _case_state(conn, case_id=case_id, version=1, status="BASELINE_PENDING", code="CASE_CREATED", at=at,
-                detail={"initial_canonical_event_id": event_id, "expires_at": expires_at})
+                detail={"initial_canonical_event_id": event_id, "closure": "JONES_ENTERED_OR_SKIPPED"})
     _case_audit(conn, case_id=case_id, at=at, action="CASE_CREATED",
                 document={"generation": generation, "initial_canonical_event_id": event_id})
     _audit(
@@ -375,8 +380,177 @@ def enqueue_analysis_trigger(
         document={"analysis_id": analysis_id, "stage": stage, "e1_count": e1_count,
                   "parent_analysis_id": parent_analysis_id, "capture_scope": capture_scope},
     )
+    recover_renko_quarantine(conn, at=recorded_at)
     return {"queued": True, "case_id": case_id, "generation": generation, "story_id": story_id,
             "job_id": job_id, "analysis_id": analysis_id, "stage": stage, "e1_count": e1_count}
+
+
+RENKO_REORDER_GRACE_SECONDS = 10
+
+
+def _renko_facts(event: Mapping[str, Any]) -> dict[str, Any]:
+    required = ("canonical_event_id", "event", "producer_id", "producer_revision", "symbol", "feed",
+                "timeframe", "source_bar_time", "confirmed")
+    facts = {key: event.get(key) for key in required}
+    if (facts["event"] not in RENKO_MATERIAL_EVENTS or facts["producer_id"] != "RENKO_V3_SNIPER"
+            or str(facts["producer_revision"]) != "1" or facts["symbol"] != "XAUUSD"
+            or facts["feed"] != "ICMARKETS" or facts["timeframe"] != "5s"
+            or facts["confirmed"] is not True or not isinstance(facts["source_bar_time"], str)):
+        raise RuntimeError("RENKO_OBSERVATION_NOT_AUTHORIZED")
+    return facts
+
+
+def _renko_state(conn: sqlite3.Connection, observation_id: str, *, status: str, at: str,
+                 detail: Mapping[str, Any]) -> None:
+    conn.execute(
+        "INSERT INTO project_a_renko_observation_state_history(observation_id,status,recorded_at,detail_json) "
+        "VALUES (?,?,?,?)", (observation_id, status, at, canonical_json(dict(detail)))
+    )
+
+
+def _eligible_cases_for_renko(conn: sqlite3.Connection, source_bar_time: str) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT c.*,m.story_id,h.source_bar_time AS liq_source_bar_time FROM project_a_cases c "
+        "JOIN project_a_case_story_map m ON m.case_id=c.case_id "
+        "JOIN project_a_case_event_history h ON h.case_id=c.case_id AND h.event_kind='INITIAL_LIQ' "
+        "WHERE c.symbol='XAUUSD' AND c.feed='ICMARKETS' AND c.status!='CLOSED' "
+        "AND h.source_bar_time < ? ORDER BY h.source_bar_time,c.case_id", (source_bar_time,)
+    ).fetchall()
+
+
+def _queue_e1_review(conn: sqlite3.Connection, *, case: sqlite3.Row, observation: sqlite3.Row,
+                     at: str) -> tuple[str, str, int]:
+    previous_count = conn.execute(
+        "SELECT COUNT(*) FROM project_a_case_renko_projections WHERE case_id=? AND event_name='RENKO_E1'",
+        (case["case_id"],),
+    ).fetchone()[0]
+    e1_count = int(previous_count) + 1
+    before = int(case["case_version"])
+    after = before + 1
+    conn.execute("UPDATE project_a_cases SET case_version=? WHERE case_id=?", (after, case["case_id"]))
+    baseline = conn.execute(
+        "SELECT b.baseline_analysis_id,j.request_context_json FROM project_a_case_baselines b "
+        "JOIN project_a_analysis_jobs j ON j.job_id=b.baseline_job_id WHERE b.case_id=?", (case["case_id"],)
+    ).fetchone()
+    if baseline is None:
+        raise RuntimeError("E1 requires an immutable Case baseline")
+    baseline_context = json.loads(baseline["request_context_json"])
+    parent = _latest_result(conn, case["story_id"])
+    parent_id = parent["analysis_id"] if parent else None
+    analysis_id = _digest("analysis_", case["story_id"], observation["canonical_event_id"], "E1_DELTA", str(e1_count))
+    job_id = _digest("job_", analysis_id)
+    story_memory = _bounded_story_context(conn, case["story_id"])
+    accepted_request = _e1_delta_evidence_request(conn, case["story_id"])
+    request_context = {
+        "schema_version": "project_a.analysis_job/1.0",
+        "story_id": case["story_id"], "case_id": case["case_id"],
+        "observation_id": observation["observation_id"],
+        "baseline_analysis_id": baseline["baseline_analysis_id"],
+        "analysis_id": analysis_id, "parent_analysis_id": parent_id,
+        "stage": "E1_DELTA", "e1_count": e1_count,
+        "canonical_event": json.loads(observation["event_json"]),
+        "story_memory": story_memory,
+        "capture": {"scope": "BOUNDED_DELTA", "mode": "MCP_STRUCTURED_READS_AND_SCREENSHOTS",
+                    "accepted_request": accepted_request,
+                    "liquidity_event_facts": baseline_context["capture"]["liquidity_event_facts"]},
+        "safety": {"symbol": "XAUUSD", "mode": "SHADOW", "execution_environment": "MT5_DEMO",
+                   "live_execution": False, "order_placement": False, "broker": False,
+                   "mt5_connection": False, "writers": False},
+    }
+    context_json = canonical_json(request_context)
+    conn.execute(
+        "INSERT INTO project_a_analysis_jobs(job_id,analysis_id,story_id,canonical_event_id,parent_analysis_id,"
+        "stage,e1_count,requested_at,capture_scope,evidence_acquisition_mode,request_context_json,"
+        "request_context_sha256,provider_tools_enabled,writer_enabled,broker_enabled,order_enabled) "
+        "VALUES (?,?,?,?,?,?,?,?,'BOUNDED_DELTA','MCP_STRUCTURED_READS_AND_SCREENSHOTS',?,?,0,0,0,0)",
+        (job_id, analysis_id, case["story_id"], observation["canonical_event_id"], parent_id, "E1_DELTA",
+         e1_count, at, context_json, hashlib.sha256(context_json.encode("utf-8")).hexdigest()),
+    )
+    conn.execute("INSERT INTO project_a_analysis_job_status_history(job_id,status,recorded_at) VALUES (?,'PENDING_CAPTURE',?)", (job_id, at))
+    _case_state(conn, case_id=case["case_id"], version=after, status=case["status"], code="RENKO_E1_PROJECTED",
+                at=at, detail={"observation_id": observation["observation_id"], "e1_count": e1_count})
+    _audit(conn, at=at, action="ANALYSIS_JOB_QUEUED", story_id=case["story_id"], job_id=job_id,
+           document={"case_id": case["case_id"], "observation_id": observation["observation_id"],
+                     "stage": "E1_DELTA", "e1_count": e1_count, "parent_analysis_id": parent_id})
+    return job_id, analysis_id, e1_count
+
+
+def _project_observation(conn: sqlite3.Connection, observation: sqlite3.Row, *, at: str) -> int:
+    cases = _eligible_cases_for_renko(conn, observation["source_bar_time"])
+    for case in cases:
+        existing = conn.execute("SELECT 1 FROM project_a_case_renko_projections WHERE case_id=? AND observation_id=?",
+                                (case["case_id"], observation["observation_id"])).fetchone()
+        if existing:
+            continue
+        if observation["event_name"] == "RENKO_E1":
+            job_id, analysis_id, e1_count = _queue_e1_review(conn, case=case, observation=observation, at=at)
+            disposition, after = "E1_REVIEW_QUEUED", int(case["case_version"]) + 1
+        else:
+            job_id, analysis_id, e1_count = None, None, 0
+            disposition, after = "CONTEXT_ONLY", int(case["case_version"])
+        projection_id = _digest("renko_projection_", case["case_id"], observation["observation_id"])
+        conn.execute(
+            "INSERT INTO project_a_case_renko_projections(projection_id,case_id,observation_id,event_name,"
+            "case_version_before,case_version_after,e1_count,disposition,review_job_id,projected_at,detail_json) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (projection_id, case["case_id"], observation["observation_id"], observation["event_name"],
+             int(case["case_version"]), after, e1_count, disposition, job_id, at,
+             canonical_json({"analysis_id": analysis_id, "source_bar_time": observation["source_bar_time"]})),
+        )
+        _case_audit(conn, case_id=case["case_id"], at=at, action="RENKO_OBSERVATION_PROJECTED",
+                    document={"observation_id": observation["observation_id"], "event": observation["event_name"],
+                              "disposition": disposition})
+    return len(cases)
+
+
+def recover_renko_quarantine(conn: sqlite3.Connection, *, at: datetime) -> dict[str, int]:
+    at_text = utc_z(at)
+    rows = conn.execute(
+        "SELECT o.* FROM project_a_renko_observations o JOIN project_a_renko_observation_state_history s "
+        "ON s.state_id=(SELECT MAX(s2.state_id) FROM project_a_renko_observation_state_history s2 "
+        "WHERE s2.observation_id=o.observation_id) WHERE s.status='PENDING_REORDER' ORDER BY o.received_at,o.observation_id"
+    ).fetchall()
+    projected = orphaned = 0
+    for observation in rows:
+        count = _project_observation(conn, observation, at=at_text)
+        if count:
+            _renko_state(conn, observation["observation_id"], status="PROJECTED", at=at_text,
+                         detail={"case_count": count, "recovered": True})
+            projected += 1
+            continue
+        receipt = datetime.fromisoformat(observation["received_at"].replace("Z", "+00:00"))
+        if at.astimezone(timezone.utc) >= receipt + timedelta(seconds=RENKO_REORDER_GRACE_SECONDS):
+            _renko_state(conn, observation["observation_id"], status="ORPHAN_NO_PRIOR_LIQ", at=at_text,
+                         detail={"reason": "NO_PRIOR_ELIGIBLE_LIQ_WITHIN_REORDER_GRACE"})
+            orphaned += 1
+    return {"projected": projected, "orphaned": orphaned}
+
+
+def project_renko_observation(conn: sqlite3.Connection, *, canonical_event: Mapping[str, Any],
+                              recorded_at: datetime) -> dict[str, Any]:
+    facts = _renko_facts(canonical_event)
+    at = utc_z(recorded_at)
+    event_id = str(facts["canonical_event_id"])
+    existing = conn.execute("SELECT observation_id FROM project_a_renko_observations WHERE canonical_event_id=?", (event_id,)).fetchone()
+    if existing:
+        return {"queued": False, "duplicate": True, "reason": "RENKO_OBSERVATION_DUPLICATE",
+                "observation_id": existing["observation_id"]}
+    observation_id = _digest("renko_observation_", event_id)
+    payload = dict(canonical_event)
+    conn.execute(
+        "INSERT INTO project_a_renko_observations(observation_id,canonical_event_id,event_name,symbol,feed,timeframe,"
+        "source_bar_time,received_at,evidence_sha256,event_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (observation_id, event_id, facts["event"], facts["symbol"], facts["feed"], facts["timeframe"],
+         facts["source_bar_time"], at, _sha(payload), canonical_json(payload)),
+    )
+    observation = conn.execute("SELECT * FROM project_a_renko_observations WHERE observation_id=?", (observation_id,)).fetchone()
+    projected = _project_observation(conn, observation, at=at)
+    if projected:
+        _renko_state(conn, observation_id, status="PROJECTED", at=at, detail={"case_count": projected, "recovered": False})
+        return {"queued": facts["event"] == "RENKO_E1", "observation_id": observation_id, "case_count": projected}
+    _renko_state(conn, observation_id, status="PENDING_REORDER", at=at,
+                 detail={"grace_seconds": RENKO_REORDER_GRACE_SECONDS})
+    return {"queued": False, "observation_id": observation_id, "reason": "PENDING_REORDER"}
 
 
 @dataclass(frozen=True)
@@ -1150,6 +1324,20 @@ class AnalysisStore:
                  previous["latest_analysis_id"] if previous else None,
                  previous["latest_grade_json"] if previous else None, decision, at_text),
             )
+            case = conn.execute(
+                "SELECT c.* FROM project_a_cases c JOIN project_a_case_story_map m ON m.case_id=c.case_id "
+                "WHERE m.story_id=?", (story_id,)
+            ).fetchone()
+            if case is None:
+                raise RuntimeError("Story has no durable Case mapping")
+            if case["status"] != "CLOSED":
+                version = int(case["case_version"]) + 1
+                conn.execute("UPDATE project_a_cases SET status='CLOSED',case_version=? WHERE case_id=?",
+                             (version, case["case_id"]))
+                _case_state(conn, case_id=case["case_id"], version=version, status="CLOSED",
+                            code=f"JONES_{decision}", at=at_text, detail={"story_id": story_id})
+                _case_audit(conn, case_id=case["case_id"], at=at_text, action="CASE_CLOSED_BY_JONES",
+                            document={"decision": decision, "story_id": story_id})
             _audit(conn, at=at_text, action="STORY_CLOSED_BY_JONES", story_id=story_id,
                    document={"decision": decision, "actor": "JONES"})
 
@@ -1179,13 +1367,11 @@ class AnalysisStore:
             conn.close()
 
     def active_cases(self, *, at: datetime) -> list[dict]:
-        at_text = utc_z(at)
         conn = self.database.connect()
         try:
             rows = conn.execute(
                 "SELECT c.*,m.story_id FROM project_a_cases c JOIN project_a_case_story_map m ON m.case_id=c.case_id "
-                "WHERE c.expires_at>? AND c.status NOT IN ('REJECTED','EXPIRED','INVALIDATED','CLOSED') "
-                "ORDER BY c.opened_at,c.case_id", (at_text,),
+                "WHERE c.status!='CLOSED' ORDER BY c.opened_at,c.case_id",
             ).fetchall()
             return [dict(row) for row in rows]
         finally:
@@ -1224,6 +1410,33 @@ class AnalysisStore:
 
     def case_state(self, case_id: str) -> dict | None:
         return self.case_by_id(case_id)
+
+    def renko_observation(self, canonical_event_id: str) -> dict | None:
+        conn = self.database.connect()
+        try:
+            row = conn.execute(
+                "SELECT o.*,s.status AS disposition,s.recorded_at AS disposition_recorded_at,s.detail_json "
+                "FROM project_a_renko_observations o JOIN project_a_renko_observation_state_history s "
+                "ON s.state_id=(SELECT MAX(s2.state_id) FROM project_a_renko_observation_state_history s2 "
+                "WHERE s2.observation_id=o.observation_id) WHERE o.canonical_event_id=?", (canonical_event_id,)
+            ).fetchone()
+            return None if row is None else dict(row)
+        finally:
+            conn.close()
+
+    def case_renko_projections(self, case_id: str) -> list[dict]:
+        conn = self.database.connect()
+        try:
+            return [dict(row) for row in conn.execute(
+                "SELECT * FROM project_a_case_renko_projections WHERE case_id=? ORDER BY e1_count,projected_at,projection_id",
+                (case_id,),
+            ).fetchall()]
+        finally:
+            conn.close()
+
+    def recover_renko_quarantine(self, *, at: datetime) -> dict[str, int]:
+        with self.database.transaction(immediate=True) as conn:
+            return recover_renko_quarantine(conn, at=at)
 
     def immutable_baseline(self, case_id: str) -> dict | None:
         conn = self.database.connect()

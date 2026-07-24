@@ -101,7 +101,10 @@ def build_request_document(job: Mapping[str, Any], evidence: CapturedEvidence) -
         # unchanged full HTF captures. Immutable prior Grade snapshots remain.
         analyst_context = {
             "latest_materialised_state": story_memory.get("latest_materialised_state"),
-            "prior_analysis_summaries": story_memory.get("prior_analysis_summaries", [])[-6:],
+            "case_id": context.get("case_id"),
+            "observation_id": context.get("observation_id"),
+            "baseline_analysis_id": context.get("baseline_analysis_id"),
+            "prior_analysis_summaries": story_memory.get("prior_analysis_summaries", []),
             "latest_event": context["canonical_event"],
             "latest_delta_evidence": evidence.structured_evidence,
         }

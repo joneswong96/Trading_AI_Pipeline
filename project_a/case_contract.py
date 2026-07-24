@@ -11,9 +11,9 @@ from collections.abc import Mapping
 
 CASE_CONTRACT_VERSION = "project_a.case_contract/1.0"
 RUNTIME_STATUS = "APPROVED_AUTHORITY_NOT_IMPLEMENTED"
-CASE_TTL_SECONDS = 60 * 60
-
-CASE_TERMINAL_STATES = frozenset(("REJECTED", "EXPIRED", "INVALIDATED", "CLOSED"))
+# A Story is not a timer.  A Case remains eligible until Jones explicitly
+# records ENTERED or SKIPPED (both are materialised as CLOSED by the store).
+CASE_TERMINAL_STATES = frozenset(("CLOSED",))
 CASE_STATES = frozenset((
     "BASELINE_PENDING", "ACTIVE", "CONTINUE_WATCHING", "NO_CHANGE",
     "THESIS_READY", "REJECTED", "EXPIRED", "INVALIDATED",

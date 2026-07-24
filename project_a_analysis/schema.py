@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS project_a_analysis_jobs (
   job_id TEXT PRIMARY KEY,
   analysis_id TEXT NOT NULL UNIQUE,
   story_id TEXT NOT NULL REFERENCES project_a_analysis_stories(story_id),
-  canonical_event_id TEXT NOT NULL UNIQUE REFERENCES project_a_producer_events(canonical_event_id),
+  canonical_event_id TEXT NOT NULL REFERENCES project_a_producer_events(canonical_event_id),
   parent_analysis_id TEXT,
   stage TEXT NOT NULL CHECK(stage IN ('LIQ_BASELINE','E1_DELTA')),
   e1_count INTEGER NOT NULL CHECK(e1_count >= 0),

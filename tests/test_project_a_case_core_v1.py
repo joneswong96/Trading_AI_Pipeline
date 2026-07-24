@@ -40,6 +40,15 @@ def _retouch(event: dict, *, touch=2, source="2026-07-20T01:07:00Z") -> dict:
     return value
 
 
+def _renko(*, stage="E1", event_id="fixture-renko-e1-1", source="2026-07-20T01:02:15Z") -> dict:
+    events = json.loads(COMPAT_FIXTURE.read_text(encoding="utf-8"))["events"]
+    event = deepcopy(next((item for item in events if item.get("event") == f"RENKO_{stage}"), events[1]))
+    event.update(event_id=event_id, event=f"RENKO_{stage}", stage=stage, source_bar_time=source)
+    if stage == "RESET":
+        event.update(direction="NONE", signal_price=None)
+    return event
+
+
 @pytest.mark.parametrize("field,value", [
     ("producer_id", "EXP_V3"), ("producer_revision", "8"), ("symbol", "USTEC"),
     ("feed", "OTHER"), ("anchor_timeframe", "1m"),
@@ -107,7 +116,7 @@ def test_non_monotonic_and_conflicting_retouches_fail_closed(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM project_a_producer_receipts WHERE status='CONFLICT'").fetchone()[0] == 2
 
 
-def test_different_levels_are_concurrent_and_post_ttl_retouch_is_new_generation(tmp_path):
+def test_different_levels_are_concurrent_and_old_retouch_keeps_the_same_case_until_jones_closes(tmp_path):
     path, now, adapter, store = _system(tmp_path)
     first = _liq()
     other = deepcopy(first)
@@ -124,8 +133,13 @@ def test_different_levels_are_concurrent_and_post_ttl_retouch_is_new_generation(
     next_generation = _retouch(first, touch=2, source="2026-07-20T02:03:00Z")
     assert adapter.receive(_raw(next_generation)).accepted
     levels = store.cases_by_level(first_case["level_id"], first_case["level_version"])
-    assert [case["generation"] for case in levels] == [1, 2]
-    assert len(store.active_cases(at=now[0])) == 1
+    assert [case["generation"] for case in levels] == [1]
+    assert levels[0]["case_version"] == 2
+    assert len(store.active_cases(at=now[0])) == 2
+    store.close_story(first_case["story_id"], decision="SKIPPED", at=now[0])
+    later = _retouch(first, touch=3, source="2026-07-20T02:04:00Z")
+    assert adapter.receive(_raw(later)).accepted
+    assert [case["generation"] for case in store.cases_by_level(first_case["level_id"], first_case["level_version"])] == [1, 2]
 
 
 def test_case_schema_migration_is_repeatable_rolls_back_and_rejects_unmanaged_legacy(tmp_path):
@@ -155,3 +169,74 @@ def test_renko_never_creates_case_or_side_effect(tmp_path):
     assert result.accepted and result.research_wake is False
     assert store.active_cases(at=now[0]) == []
     assert store.inspect_jobs() == []
+
+
+def test_e1_projects_to_every_preexisting_open_case_and_queues_one_incremental_review(tmp_path):
+    path, now, adapter, store = _system(tmp_path)
+    first = _liq()
+    other = deepcopy(first)
+    other.update(event_id="fixture-liq-other-pre-e1", source_bar_time="2026-07-20T01:02:01Z")
+    other["source_creation_identity"] = {**other["source_creation_identity"], "source_sequence": 18}
+    assert adapter.receive(_raw(first)).accepted
+    assert adapter.receive(_raw(other)).accepted
+    result = adapter.receive(_raw(_renko()))
+    assert result.accepted and result.research_wake is False
+    cases = store.active_cases(at=now[0])
+    assert len(cases) == 2
+    assert len(store.inspect_jobs("PENDING_CAPTURE")) == 4  # two baselines + two E1 deltas
+    for case in cases:
+        projections = store.case_renko_projections(case["case_id"])
+        assert len(projections) == 1
+        assert projections[0]["disposition"] == "E1_REVIEW_QUEUED"
+        assert projections[0]["e1_count"] == 1
+        assert store.case_by_id(case["case_id"])["case_version"] == 2
+
+
+def test_distinct_e1_events_increment_but_same_event_retry_does_not(tmp_path):
+    path, now, adapter, store = _system(tmp_path)
+    assert adapter.receive(_raw(_liq())).accepted
+    one = _renko()
+    assert adapter.receive(_raw(one)).accepted
+    assert adapter.receive(_raw(one, pretty=True)).deduped is True
+    two = _renko(event_id="fixture-renko-e1-2", source="2026-07-20T01:02:20Z")
+    assert adapter.receive(_raw(two)).accepted
+    case = store.active_cases(at=now[0])[0]
+    assert [row["e1_count"] for row in store.case_renko_projections(case["case_id"])] == [1, 2]
+    assert len(store.inspect_jobs("PENDING_CAPTURE")) == 3
+
+
+@pytest.mark.parametrize("stage", ["E2", "MAIN", "FIRE", "RESET"])
+def test_non_e1_renko_is_durable_context_only(stage, tmp_path):
+    path, now, adapter, store = _system(tmp_path)
+    assert adapter.receive(_raw(_liq())).accepted
+    case = store.active_cases(at=now[0])[0]
+    result = adapter.receive(_raw(_renko(stage=stage, event_id=f"fixture-renko-{stage.lower()}-context")))
+    assert result.accepted
+    projection = store.case_renko_projections(case["case_id"])[0]
+    assert projection["disposition"] == "CONTEXT_ONLY"
+    assert projection["review_job_id"] is None
+    assert store.case_by_id(case["case_id"])["case_version"] == 1
+    assert len(store.inspect_jobs("PENDING_CAPTURE")) == 1
+
+
+def test_reorder_grace_recovers_late_arriving_prior_liq_or_orphans_after_ten_seconds(tmp_path):
+    path, now, adapter, store = _system(tmp_path)
+    early = _renko(source="2026-07-20T01:02:15Z")
+    assert adapter.receive(_raw(early)).accepted
+    with sqlite3.connect(path) as conn:
+        event_id = conn.execute("SELECT canonical_event_id FROM project_a_renko_observations").fetchone()[0]
+    assert store.renko_observation(event_id)["disposition"] == "PENDING_REORDER"
+    now[0] = datetime(2026, 7, 20, 1, 2, 10, tzinfo=timezone.utc)
+    assert adapter.receive(_raw(_liq())).accepted
+    assert store.renko_observation(event_id)["disposition"] == "PROJECTED"
+
+    orphan_dir = tmp_path / "orphan"
+    orphan_dir.mkdir()
+    orphan_path, orphan_now, orphan_adapter, orphan_store = _system(orphan_dir)
+    assert orphan_adapter.receive(_raw(_renko(event_id="fixture-renko-orphan"))).accepted
+    orphan_now[0] = datetime(2026, 7, 20, 1, 2, 16, tzinfo=timezone.utc)
+    restarted = AnalysisStore(orphan_path, now=orphan_now[0])
+    assert restarted.recover_renko_quarantine(at=orphan_now[0])["orphaned"] == 1
+    with sqlite3.connect(orphan_path) as conn:
+        orphan_event = conn.execute("SELECT canonical_event_id FROM project_a_renko_observations").fetchone()[0]
+    assert restarted.renko_observation(orphan_event)["disposition"] == "ORPHAN_NO_PRIOR_LIQ"

@@ -11,10 +11,10 @@ or production evidence generation.
 ## Implementation status
 
 Case persistence, deterministic LIQ identity/generation, retouch history,
-immutable LIQ baseline bindings, concurrent Case queries, and the 60-minute
-eligibility boundary are implemented. Renko projection, lifecycle sweeping,
-provider/output/broker activation, and deployment are not implemented. This
-branch is **not deployable**.
+immutable LIQ baseline bindings, concurrent Case queries, durable Renko
+observation/projection, and restart-safe 10-second reorder recovery are
+implemented. Provider/output/broker activation and deployment are not
+implemented. This branch is **not deployable**.
 
 ## Safety invariants
 
@@ -35,15 +35,16 @@ active Case with the same `level_id` and `level_version`, never rewrites that
 Case's first baseline, and may create a new generation only after the prior Case
 is terminal. A distinct level/version may be concurrent.
 
-## Baseline, TTL, and concurrency
+## Baseline, lifetime, and concurrency
 
 The initial LIQ facts and first current Renko snapshot are immutable Case
 baseline facts. Later observations are append-only deltas. A baseline must never
 invent historical Renko state.
 
-The SHADOW V1 hard TTL is **3,600 seconds (60 minutes)** from initial valid LIQ
-Case creation. Retouches never extend it. Expiry transitions `EXPIRED` then
-`CLOSED` and must preserve audit history.
+There is no Case or Story TTL. A Story remains live until Jones records
+`ENTERED` or `SKIPPED`; that decision closes both the Story and its mapped Case
+append-only. Capture, model, or technical outcomes may be recorded as context,
+but never impersonate a Jones close decision.
 
 No global latest active Story owns Renko. A validated Renko observation is
 persisted once where practical and independently projected to every eligible
@@ -51,16 +52,21 @@ active `XAUUSD`/`ICMARKETS` Case; LIQ side is never inferred as trade direction.
 
 ## Renko transport gate
 
-Without an active LIQ Case, Renko is telemetry/quarantine only: it creates no
-Case and no provider request. With eligible Cases, a fresh distinct
-`E1`/`E2`/`MAIN`/`FIRE`/`RESET` observation is a material incremental update and
-queues one bounded review per Case. A repeated fingerprint is `NO_CHANGE`; a
-poll with no material change is `CONTINUE_WATCHING`. `RESET` is material, not an
-automatic invalidation.
+Without an earlier active LIQ Case, Renko is persisted in reorder quarantine:
+it creates no Case and no provider request. A qualifying LIQ received within
+10 seconds projects the immutable observation to every eligible Case; restart
+recovery uses the same ledger. An observation with no qualifying LIQ after that
+grace is durably `ORPHAN_NO_PRIOR_LIQ`.
 
-Future runtime must retain a bounded, durable reorder window. Events arriving
-outside it remain quarantined with their receipt/source timestamps; runtime must
-not fabricate past Renko state to repair ordering.
+Only a distinct `RENKO_E1` increments that Case's `e1_count` and queues one
+bounded incremental review. `E2`/`MAIN`/`FIRE`/`RESET` are durable context-only
+projections: no Case creation, no E1 count, no review, and no close. Retry of
+the same canonical observation is idempotent; a distinct E1 with identical
+evidence is still a new event and increments the chain.
+
+Every Renko record retains source time, receipt time, canonical payload hash,
+validation disposition, and Case projection version before/after. Runtime never
+fabricates historical Renko state to repair ordering.
 
 ## Lifecycle and evidence roles
 
@@ -69,9 +75,12 @@ Required states are `BASELINE_PENDING`, `ACTIVE`, internal
 `INVALIDATED`, `TECHNICAL_FAILURE`, `WAITING_JONES`, `ENTERED`, `SKIPPED`, and
 `CLOSED`. Technical/capture/provider/schema failures are never trading
 `REJECTED`. `THESIS_READY → WAITING_JONES → ENTERED|SKIPPED → CLOSED` requires
-Jones. `REJECTED`, `EXPIRED`, and `INVALIDATED` can close deterministically,
-with every transition append-only and auditable.
+Jones. Only `ENTERED` and `SKIPPED` close a Story/Case; every transition is
+append-only and auditable.
 
-EXP 1m, confirmed closed-bar MACD 1m/5m/15m/30m, DXY, HTF, and structure are
-read-only evidence. Renko is Case-gated incremental evidence. `LIQ_TOUCH`
-remains the sole alert, wake, and Case trigger.
+E1 bounded delta evidence contains price relative to the immutable LIQ level,
+Renko state, 5-second price action, confirmed closed-bar MACD 1m/5m, and EXP
+1m. It carries the complete compact Case analysis chain (explicit 128-analysis
+safety bound; no arbitrary last-six truncation). EXP, MACD, DXY, HTF, and
+structure remain read-only evidence. `LIQ_TOUCH` remains the sole alert, wake,
+and Case trigger.
