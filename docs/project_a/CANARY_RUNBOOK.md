@@ -65,3 +65,14 @@ Never copy canary DB rows into a production/runtime database.
   defect, and must be resolved by a human adding the MACD study to the 5m
   standard-candles pane (or reconciling the capture plan with the layout). Do not
   modify TradingView from tooling.
+- **5B-R2 progression:** after a human added the standard MACD study to the 5m
+  standard-candles pane, a read-only inventory confirmed layout `cpPWuLlN`, 5m =
+  standard_candles with exactly one MACD study, 1m = volume_candles with its MACD +
+  Expansion studies unchanged, no browser mutation. The real capture then advanced
+  past MACD 5m and 15m/30m and the Renko 5s study (all present) to the next
+  required study: `STRUCTURED_READ_INCOMPLETE: 5m study /SNR|HPA|support|resistance/
+  match count is 0`. A full required-study inventory shows this SNR/HPA read on the
+  5m pane is the **only** remaining missing study (the 5m "Liquidity Levels V2" study
+  does not match the SNR/HPA contract). Next gate: a human adds a support/resistance
+  (SNR/HPA) study whose description matches `SNR|HPA|support|resistance` to the 5m
+  standard-candles pane; do not weaken the read or alter TradingView from tooling.
