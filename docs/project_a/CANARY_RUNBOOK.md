@@ -1,0 +1,48 @@
+# Isolated Canary Runbook (CONTROLLED_CANARY)
+
+Status: **read-only vertical-slice truth proof tooling**. Not production, not a
+release acceptance sample, not natural market evidence.
+
+The `project_a_canary` package proves — in a fully isolated sandbox — that the
+current branch contains a real working deep pipeline. It is never imported by the
+production webhook, capture service, or analysis worker, so its synthetic ingress
+and deterministic reviewer are unreachable in ordinary runtime mode.
+
+## Isolation invariants (enforced in `runner.py`)
+
+- loopback `127.0.0.1` only; dynamically verified free high ports;
+- refuses ports `8000, 8765, 4999, 9222, 9333, 4040` (live webhook / live capture /
+  legacy CDP / production 9222 / production 9333 / ngrok inspector);
+- refuses any path resolving to `storage/` (live `project_a.db`,
+  `project_a_capture_service.db`, `trading.db`, `project_a_capture_evidence`);
+- fresh canary DB, fresh capture-service DB, fresh artifact root, fresh MCP
+  evidence root, all under `%TEMP%\project-a-canary\<run_id>\`;
+- in-memory capture token, never logged or committed;
+- reads production Chrome **9333 read-only** under the existing strict capture
+  guards (no chart/layout/study/alert/navigation mutation);
+- provider network disabled — a deterministic reviewer replaces OpenAI;
+- tears down only its own exact child PIDs; live processes untouched.
+
+## Run
+
+```bash
+uv run --python 3.11 --with-requirements requirements.txt python -m project_a_canary.run
+```
+
+Evidence (run manifest, fresh DBs, capture artifacts, MCP evidence, redacted
+process log, evidence index, teardown receipt) is written under
+`%TEMP%\project-a-canary\<run_id>\` and is **never committed**. Every document
+carries the labels `CONTROLLED_CANARY / NOT_NATURAL_MARKET_EVIDENCE /
+NOT_RELEASE_ACCEPTANCE / PROVIDER_NETWORK_DISABLED / OUTPUTS_DISABLED /
+BROKER_DISABLED / ORDER_PLACEMENT_DISABLED`.
+
+## What it proves
+
+Ingress → canonical event → durable Case → LIQ_BASELINE job → real read-only MCP
+capture → structured evidence + screenshots + immutable manifest → deterministic
+review → materialised Story State capped to **B / WAIT** by the missing-1m gate
+(`DEGRADED_EVIDENCE`, missing `MACD_1M_NUMERIC` + `EXP_1M_NUMERIC`) → RENKO_E1
+delta → replay idempotency → worker restart. Never a duplicate Case, provider
+network call, output, order, or live-DB write.
+
+Never copy canary DB rows into a production/runtime database.
