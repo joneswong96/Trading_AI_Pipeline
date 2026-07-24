@@ -124,3 +124,44 @@ model's current official pricing/token calculator. Recommended spend control:
 fund a small hard project budget, retain the one-request CLI gate, inspect the
 request manifest and screenshot count, and set a usage alert below that budget
 before the first call.
+
+## Operational hardening (Prompt 5)
+
+- **Python runtime:** worker entry points fail closed on any interpreter outside
+  `>=3.11,<3.12`. See [PYTHON_RUNTIME_POLICY](PYTHON_RUNTIME_POLICY.md).
+- **Self-driving quarantine sweep:** every `worker.tick()` runs a bounded
+  (`<= 64/tick`), oldest-first, transactional, restart-safe reorder sweep
+  **before** claiming capture/provider work. An observation that gains an
+  eligible prior LIQ within the 10-second grace projects normally; one past grace
+  becomes `ORPHAN_NO_PRIOR_LIQ`. Concurrent workers cannot double-project or
+  double-orphan (single-writer transaction re-checks disposition). A sweep failure
+  is recorded durably (`project_a_quarantine_sweep_health`) and returned, never
+  raised — later work continues. Counters: pending reorder, projected, orphaned,
+  oldest pending age, last successful sweep, last sweep failure.
+- **Degraded-evidence gate:** while MACD 1m / EXP 1m are
+  `PENDING_DEDICATED_1M_NUMERIC_SOURCE`, the deterministic gate caps the
+  *materialised* outcome (grade &le; B, recommendation `WAIT`, no GO) regardless of
+  provider prose. The immutable result row keeps the raw provider grade; the
+  materialised Story State carries the capped effective grade; the cap reason and
+  missing capabilities are recorded in the audit. No fabrication, no volume-pane /
+  port-4999 / other-layout fallback.
+- **Scalable Story Memory:** no 128-analysis hard stop. Each provider request
+  carries the immutable baseline, latest materialised state, current delta, a
+  complete chain manifest (every E1 count + identity + grade/recommendation),
+  reproducible per-Case segments with stable content hashes (every material /
+  opposing / invalidation transition preserved), and recent detailed summaries.
+  It fails closed only if the canonical compact form exceeds the hard byte limit,
+  recording the reason in `project_a_story_memory_health` and preserving the Case
+  (never REJECT). No image bytes are ever resent.
+- **Read-only Case Console:** see [CASE_CONSOLE](CASE_CONSOLE.md).
+
+## Known limits and rollback
+
+- Not deployed, not Operating; provider, writers, broker, MT5, and orders remain
+  disabled by default; no external outputs are active.
+- MACD 1m and EXP 1m numeric evidence remain
+  `PENDING_DEDICATED_1M_NUMERIC_SOURCE` (see
+  [PENDING_1M_NUMERIC_SOURCE_V1](PENDING_1M_NUMERIC_SOURCE_V1.md)).
+- The analysis schema adds tables additively; a database carrying an earlier
+  unreleased checksum fails closed and must be recreated before activation (no
+  deployed migration). Rollback is code/config rollback before activation.

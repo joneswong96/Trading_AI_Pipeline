@@ -15,8 +15,10 @@ from contracts import PROJECT_A_GRADE_SCHEMA_V1, canonical_json, validate_contra
 from ingest.project_a.database import ProjectADatabase
 from project_a.case_contract import CASE_TERMINAL_STATES, RENKO_MATERIAL_EVENTS, case_creation_rejection
 
+from .capability import PENDING_1M_CAPABILITIES, degraded_evidence_gate, evidence_capabilities
 from .case_schema import ensure_case_schema
 from .schema import ensure_schema
+from .story_memory import build_story_memory
 
 
 def utc_z(value: datetime) -> str:
@@ -91,7 +93,13 @@ def _latest_result(conn: sqlite3.Connection, story_id: str) -> sqlite3.Row | Non
     ).fetchone()
 
 
-def _bounded_story_context(conn: sqlite3.Connection, story_id: str) -> dict:
+def _story_memory(conn: sqlite3.Connection, story_id: str) -> tuple[dict, dict]:
+    """Build the scalable, deterministic Story Memory for one Case chain.
+
+    Returns ``(memory, health)``. Never raises on chain length: history is
+    represented via a complete manifest plus reproducible per-Case segments, and
+    only an over-hard-limit compact form fails closed (recorded, Case preserved).
+    """
     story = conn.execute(
         "SELECT * FROM project_a_analysis_stories WHERE story_id=?", (story_id,)
     ).fetchone()
@@ -99,41 +107,53 @@ def _bounded_story_context(conn: sqlite3.Connection, story_id: str) -> dict:
         "SELECT * FROM project_a_story_state_history WHERE story_id=? "
         "ORDER BY state_id DESC LIMIT 1", (story_id,),
     ).fetchone()
-    analyses = conn.execute(
-        "SELECT r.analysis_id,r.parent_analysis_id,r.completed_at,r.grade_json,j.stage,j.e1_count "
-        "FROM project_a_analysis_results r JOIN project_a_analysis_jobs j "
+    rows = conn.execute(
+        "SELECT r.analysis_id,r.parent_analysis_id,r.completed_at,r.grade_json,r.grade_sha256,"
+        "j.stage,j.e1_count FROM project_a_analysis_results r JOIN project_a_analysis_jobs j "
         "ON j.analysis_id=r.analysis_id WHERE r.story_id=? "
         "ORDER BY j.e1_count ASC,r.completed_at ASC", (story_id,),
     ).fetchall()
-    # This is a bounded representation, never an arbitrary rolling window.
-    # Refuse a context that cannot be carried faithfully instead of dropping
-    # older completed analyses from the Case chain.
-    if len(analyses) > 128:
-        raise RuntimeError("story context exceeds the explicit 128-analysis safety bound")
-    return {
-        "story": dict(story) if story else None,
-        "latest_materialised_state": (
-            {
-                "status": state["status"],
-                "e1_count": state["e1_count"],
-                "big_picture": json.loads(state["big_picture_json"]),
-                "liquidity_baseline_analysis_id": state["liquidity_baseline_analysis_id"],
-                "latest_analysis_id": state["latest_analysis_id"],
-                "latest_grade": json.loads(state["latest_grade_json"]) if state["latest_grade_json"] else None,
-            } if state else None
-        ),
-        "prior_analysis_summaries": [
-            {
-                "analysis_id": row["analysis_id"],
-                "parent_analysis_id": row["parent_analysis_id"],
-                "stage": row["stage"],
-                "e1_count": row["e1_count"],
-                "completed_at": row["completed_at"],
-                "grade": json.loads(row["grade_json"]),
-            }
-            for row in analyses
-        ],
-    }
+    analyses = [
+        {
+            "analysis_id": row["analysis_id"],
+            "parent_analysis_id": row["parent_analysis_id"],
+            "stage": row["stage"],
+            "e1_count": row["e1_count"],
+            "completed_at": row["completed_at"],
+            "grade_sha256": row["grade_sha256"],
+            "grade": json.loads(row["grade_json"]),
+        }
+        for row in rows
+    ]
+    latest_state = (
+        {
+            "status": state["status"],
+            "e1_count": state["e1_count"],
+            "big_picture": json.loads(state["big_picture_json"]),
+            "liquidity_baseline_analysis_id": state["liquidity_baseline_analysis_id"],
+            "latest_analysis_id": state["latest_analysis_id"],
+            "latest_grade": json.loads(state["latest_grade_json"]) if state["latest_grade_json"] else None,
+        } if state else None
+    )
+    return build_story_memory(story=dict(story) if story else None,
+                              latest_state=latest_state, analyses=analyses)
+
+
+def _record_story_memory_health(conn: sqlite3.Connection, story_id: str, health: Mapping[str, Any],
+                                *, at: str) -> None:
+    conn.execute(
+        "INSERT INTO project_a_story_memory_health(story_id,recorded_at,status,analysis_count,"
+        "canonical_bytes,detail) VALUES (?,?,?,?,?,?) ON CONFLICT(story_id) DO UPDATE SET "
+        "recorded_at=excluded.recorded_at,status=excluded.status,analysis_count=excluded.analysis_count,"
+        "canonical_bytes=excluded.canonical_bytes,detail=excluded.detail",
+        (story_id, at, health["status"], health["analysis_count"], health["canonical_bytes"],
+         health.get("detail")),
+    )
+
+
+def _bounded_story_context(conn: sqlite3.Connection, story_id: str) -> dict:
+    memory, _ = _story_memory(conn, story_id)
+    return memory
 
 
 def _e1_delta_evidence_request(conn: sqlite3.Connection, story_id: str) -> dict[str, Any]:
@@ -385,6 +405,7 @@ def enqueue_analysis_trigger(
 
 
 RENKO_REORDER_GRACE_SECONDS = 10
+QUARANTINE_SWEEP_LIMIT_PER_TICK = 64
 
 
 def _renko_facts(event: Mapping[str, Any]) -> dict[str, Any]:
@@ -438,7 +459,8 @@ def _queue_e1_review(conn: sqlite3.Connection, *, case: sqlite3.Row, observation
     parent_id = parent["analysis_id"] if parent else None
     analysis_id = _digest("analysis_", case["story_id"], observation["canonical_event_id"], "E1_DELTA", str(e1_count))
     job_id = _digest("job_", analysis_id)
-    story_memory = _bounded_story_context(conn, case["story_id"])
+    story_memory, memory_health = _story_memory(conn, case["story_id"])
+    _record_story_memory_health(conn, case["story_id"], memory_health, at=at)
     accepted_request = _e1_delta_evidence_request(conn, case["story_id"])
     request_context = {
         "schema_version": "project_a.analysis_job/1.0",
@@ -502,15 +524,37 @@ def _project_observation(conn: sqlite3.Connection, observation: sqlite3.Row, *, 
     return len(cases)
 
 
-def recover_renko_quarantine(conn: sqlite3.Connection, *, at: datetime) -> dict[str, int]:
-    at_text = utc_z(at)
-    rows = conn.execute(
+def _pending_reorder_observations(conn: sqlite3.Connection, *, limit: int | None) -> list[sqlite3.Row]:
+    # Oldest eligible pending observations first, to prevent starvation.
+    query = (
         "SELECT o.* FROM project_a_renko_observations o JOIN project_a_renko_observation_state_history s "
         "ON s.state_id=(SELECT MAX(s2.state_id) FROM project_a_renko_observation_state_history s2 "
-        "WHERE s2.observation_id=o.observation_id) WHERE s.status='PENDING_REORDER' ORDER BY o.received_at,o.observation_id"
-    ).fetchall()
-    projected = orphaned = 0
+        "WHERE s2.observation_id=o.observation_id) WHERE s.status='PENDING_REORDER' "
+        "ORDER BY o.received_at,o.observation_id"
+    )
+    params: tuple[Any, ...] = ()
+    if limit is not None:
+        query += " LIMIT ?"
+        params = (int(limit),)
+    return conn.execute(query, params).fetchall()
+
+
+def recover_renko_quarantine(conn: sqlite3.Connection, *, at: datetime,
+                             limit: int | None = None) -> dict[str, int]:
+    """Bounded, transactional, idempotent reorder recovery.
+
+    Processes at most ``limit`` oldest pending observations (unbounded when
+    ``None``). Each observation that gains an eligible prior LIQ within the
+    10-second grace projects normally; one still without a prior LIQ past the
+    grace becomes ``ORPHAN_NO_PRIOR_LIQ``. Re-querying the latest state inside the
+    single writer transaction makes concurrent sweeps safe: a second worker sees
+    the already-PROJECTED/ORPHANED disposition and skips it.
+    """
+    at_text = utc_z(at)
+    rows = _pending_reorder_observations(conn, limit=limit)
+    projected = orphaned = scanned = 0
     for observation in rows:
+        scanned += 1
         count = _project_observation(conn, observation, at=at_text)
         if count:
             _renko_state(conn, observation["observation_id"], status="PROJECTED", at=at_text,
@@ -522,7 +566,46 @@ def recover_renko_quarantine(conn: sqlite3.Connection, *, at: datetime) -> dict[
             _renko_state(conn, observation["observation_id"], status="ORPHAN_NO_PRIOR_LIQ", at=at_text,
                          detail={"reason": "NO_PRIOR_ELIGIBLE_LIQ_WITHIN_REORDER_GRACE"})
             orphaned += 1
-    return {"projected": projected, "orphaned": orphaned}
+    return {"projected": projected, "orphaned": orphaned, "scanned": scanned}
+
+
+def _quarantine_pending_stats(conn: sqlite3.Connection, *, at: datetime) -> dict[str, Any]:
+    rows = conn.execute(
+        "SELECT o.received_at FROM project_a_renko_observations o "
+        "JOIN project_a_renko_observation_state_history s "
+        "ON s.state_id=(SELECT MAX(s2.state_id) FROM project_a_renko_observation_state_history s2 "
+        "WHERE s2.observation_id=o.observation_id) WHERE s.status='PENDING_REORDER' "
+        "ORDER BY o.received_at LIMIT 1"
+    ).fetchone()
+    pending = conn.execute(
+        "SELECT COUNT(*) FROM project_a_renko_observations o "
+        "JOIN project_a_renko_observation_state_history s "
+        "ON s.state_id=(SELECT MAX(s2.state_id) FROM project_a_renko_observation_state_history s2 "
+        "WHERE s2.observation_id=o.observation_id) WHERE s.status='PENDING_REORDER'"
+    ).fetchone()[0]
+    oldest_age = None
+    if rows is not None:
+        receipt = datetime.fromisoformat(rows["received_at"].replace("Z", "+00:00"))
+        oldest_age = max(0.0, (at.astimezone(timezone.utc) - receipt).total_seconds())
+    return {"pending_reorder": int(pending), "oldest_pending_age_seconds": oldest_age}
+
+
+def _record_sweep_health(conn: sqlite3.Connection, *, worker_id: str, at: str, counts: Mapping[str, int],
+                         success: bool, failure_code: str | None = None) -> None:
+    conn.execute(
+        "INSERT INTO project_a_quarantine_sweep_health(worker_id,last_attempt_at,last_success_at,"
+        "last_failure_at,last_failure_code,last_projected,last_orphaned,last_scanned) "
+        "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(worker_id) DO UPDATE SET "
+        "last_attempt_at=excluded.last_attempt_at,"
+        "last_success_at=CASE WHEN ? THEN excluded.last_attempt_at ELSE project_a_quarantine_sweep_health.last_success_at END,"
+        "last_failure_at=CASE WHEN ? THEN project_a_quarantine_sweep_health.last_failure_at ELSE excluded.last_attempt_at END,"
+        "last_failure_code=CASE WHEN ? THEN project_a_quarantine_sweep_health.last_failure_code ELSE excluded.last_failure_code END,"
+        "last_projected=excluded.last_projected,last_orphaned=excluded.last_orphaned,last_scanned=excluded.last_scanned",
+        (worker_id, at, at if success else None, None if success else at,
+         None if success else failure_code,
+         int(counts.get("projected", 0)), int(counts.get("orphaned", 0)), int(counts.get("scanned", 0)),
+         success, success, success),
+    )
 
 
 def project_renko_observation(conn: sqlite3.Connection, *, canonical_event: Mapping[str, Any],
@@ -1224,6 +1307,23 @@ class AnalysisStore:
                  job["capture_manifest_sha256"], client_request_id, response_id,
                  provider_request_id, model),
             )
+            # Deterministic degraded-evidence gate: while MACD 1m / EXP 1m numeric
+            # reads are PENDING_DEDICATED_1M_NUMERIC_SOURCE the materialised state
+            # is capped (grade <= B, no GO). Provider prose cannot raise this. The
+            # immutable result row keeps the raw provider grade; the materialised
+            # Story State carries the capped effective grade.
+            job_context = json.loads(conn.execute(
+                "SELECT request_context_json FROM project_a_analysis_jobs WHERE job_id=?",
+                (job["job_id"],)).fetchone()["request_context_json"])
+            present_read_ids = {
+                item.get("request_id")
+                for item in job_context.get("capture", {}).get("accepted_request", {}).get("structured_reads", [])
+            }
+            capabilities = evidence_capabilities(present_read_ids)
+            gate = degraded_evidence_gate(grade, capabilities)
+            effective_grade = {**grade, "grade": gate["effective_grade"],
+                               "recommendation": gate["effective_recommendation"]}
+            effective_grade_json = canonical_json(effective_grade)
             previous = conn.execute(
                 "SELECT * FROM project_a_story_state_history WHERE story_id=? "
                 "ORDER BY state_id DESC LIMIT 1", (job["story_id"],),
@@ -1256,7 +1356,7 @@ class AnalysisStore:
                     "big_picture_json,liquidity_baseline_analysis_id,latest_analysis_id,latest_grade_json,"
                     "decision,recorded_at,actor) VALUES (?,?,'ACTIVE',?,?,?,?,?,NULL,?,'PROJECT_A_ANALYSIS_WORKER')",
                     (job["story_id"], job["analysis_id"], job["e1_count"], canonical_json(big_picture),
-                     baseline, job["analysis_id"], grade_json, at_text),
+                     baseline, job["analysis_id"], effective_grade_json, at_text),
                 )
             conn.execute(
                 "INSERT INTO project_a_analysis_job_status_history(job_id,status,recorded_at,worker_id) "
@@ -1269,7 +1369,14 @@ class AnalysisStore:
                    document={"analysis_id": job["analysis_id"], "stage": job["stage"],
                              "e1_count": job["e1_count"], "response_id": response_id,
                              "provider_request_id": provider_request_id, "model": model,
-                             "recommendation": grade["recommendation"]})
+                             "raw_grade": grade["grade"], "raw_recommendation": grade["recommendation"],
+                             "effective_grade": gate["effective_grade"],
+                             "recommendation": gate["effective_recommendation"],
+                             "evidence_status": gate["evidence_status"],
+                             "degraded_evidence": gate["evidence_status"] == "DEGRADED_EVIDENCE",
+                             "missing_capabilities": gate["missing_capabilities"],
+                             "capability_cap_reason": gate["cap_reason"],
+                             "supporting_evidence_debt": gate["supporting_evidence_debt"]})
 
     def technical_failure(self, job: dict, *, code: str, detail: str, at: datetime,
                           model: str | None = None) -> None:
@@ -1433,9 +1540,166 @@ class AnalysisStore:
         finally:
             conn.close()
 
-    def recover_renko_quarantine(self, *, at: datetime) -> dict[str, int]:
+    def recover_renko_quarantine(self, *, at: datetime, limit: int | None = None) -> dict[str, int]:
         with self.database.transaction(immediate=True) as conn:
-            return recover_renko_quarantine(conn, at=at)
+            return recover_renko_quarantine(conn, at=at, limit=limit)
+
+    def sweep_quarantine(self, *, worker_id: str, at: datetime,
+                         limit: int = QUARANTINE_SWEEP_LIMIT_PER_TICK) -> dict[str, Any]:
+        """Self-driving, bounded, restart-safe reorder sweep for the worker loop.
+
+        Records durable sweep health on both success and failure. A sweep failure
+        is captured and reported, never raised, so a transient sweep problem does
+        not permanently stop unrelated later capture/provider work.
+        """
+        at_text = utc_z(at)
+        try:
+            with self.database.transaction(immediate=True) as conn:
+                counts = recover_renko_quarantine(conn, at=at, limit=limit)
+                stats = _quarantine_pending_stats(conn, at=at)
+                _record_sweep_health(conn, worker_id=worker_id, at=at_text, counts=counts, success=True)
+            return {"ok": True, **counts, **stats}
+        except (sqlite3.Error, RuntimeError, ValueError, KeyError, TypeError, OSError) as exc:
+            with self.database.transaction(immediate=True) as conn:
+                _record_sweep_health(conn, worker_id=worker_id, at=at_text,
+                                     counts={"projected": 0, "orphaned": 0, "scanned": 0},
+                                     success=False, failure_code=type(exc).__name__)
+            return {"ok": False, "failure_code": type(exc).__name__, "detail": str(exc)[:240]}
+
+    def quarantine_counters(self, *, at: datetime) -> dict[str, Any]:
+        conn = self.database.connect()
+        try:
+            stats = _quarantine_pending_stats(conn, at=at)
+            dispositions = {
+                row["status"]: row["count"] for row in conn.execute(
+                    "SELECT s.status,COUNT(*) AS count FROM project_a_renko_observations o "
+                    "JOIN project_a_renko_observation_state_history s "
+                    "ON s.state_id=(SELECT MAX(s2.state_id) FROM project_a_renko_observation_state_history s2 "
+                    "WHERE s2.observation_id=o.observation_id) GROUP BY s.status"
+                ).fetchall()
+            }
+            sweeps = [dict(row) for row in conn.execute(
+                "SELECT * FROM project_a_quarantine_sweep_health ORDER BY worker_id"
+            ).fetchall()]
+            return {
+                "pending_reorder": stats["pending_reorder"],
+                "oldest_pending_age_seconds": stats["oldest_pending_age_seconds"],
+                "projected": int(dispositions.get("PROJECTED", 0)),
+                "orphaned": int(dispositions.get("ORPHAN_NO_PRIOR_LIQ", 0)),
+                "rejected": int(dispositions.get("REJECTED", 0)),
+                "last_successful_sweep_at": max((s["last_success_at"] for s in sweeps if s["last_success_at"]),
+                                                default=None),
+                "last_sweep_failure_at": max((s["last_failure_at"] for s in sweeps if s["last_failure_at"]),
+                                             default=None),
+                "sweep_workers": sweeps,
+            }
+        finally:
+            conn.close()
+
+    def quarantine_observations(self, *, at: datetime, limit: int = 100) -> list[dict]:
+        if not 1 <= limit <= 1000:
+            raise ValueError("quarantine limit must be 1..1000")
+        conn = self.database.connect()
+        try:
+            rows = conn.execute(
+                "SELECT o.observation_id,o.canonical_event_id,o.event_name,o.source_bar_time,o.received_at,"
+                "s.status AS disposition,s.recorded_at AS disposition_at,s.detail_json "
+                "FROM project_a_renko_observations o JOIN project_a_renko_observation_state_history s "
+                "ON s.state_id=(SELECT MAX(s2.state_id) FROM project_a_renko_observation_state_history s2 "
+                "WHERE s2.observation_id=o.observation_id) ORDER BY o.received_at,o.observation_id LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+            result = []
+            for row in rows:
+                receipt = datetime.fromisoformat(row["received_at"].replace("Z", "+00:00"))
+                grace_deadline = utc_z(receipt + timedelta(seconds=RENKO_REORDER_GRACE_SECONDS))
+                eligible = [dict(case) for case in _eligible_cases_for_renko(conn, row["source_bar_time"])]
+                result.append({
+                    "observation_id": row["observation_id"],
+                    "canonical_event_id": row["canonical_event_id"],
+                    "event_name": row["event_name"],
+                    "source_bar_time": row["source_bar_time"],
+                    "received_at": row["received_at"],
+                    "disposition": row["disposition"],
+                    "disposition_at": row["disposition_at"],
+                    "grace_deadline": grace_deadline,
+                    "eligible_case_ids": [case["case_id"] for case in eligible],
+                })
+            return result
+        finally:
+            conn.close()
+
+    def story_memory_health(self, story_id: str | None = None) -> list[dict]:
+        conn = self.database.connect()
+        try:
+            if story_id is None:
+                rows = conn.execute(
+                    "SELECT * FROM project_a_story_memory_health ORDER BY story_id"
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM project_a_story_memory_health WHERE story_id=?", (story_id,)
+                ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
+    def capability_status(self) -> dict[str, Any]:
+        from project_a_capture_service.plans import E1_READ_IDS
+
+        status = evidence_capabilities(E1_READ_IDS)
+        return {**status, "pending_1m_capabilities": list(PENDING_1M_CAPABILITIES)}
+
+    def latest_story_state(self, story_id: str) -> dict | None:
+        conn = self.database.connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM project_a_story_state_history WHERE story_id=? "
+                "ORDER BY state_id DESC LIMIT 1", (story_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "story_id": row["story_id"],
+                "status": row["status"],
+                "e1_count": row["e1_count"],
+                "latest_analysis_id": row["latest_analysis_id"],
+                "liquidity_baseline_analysis_id": row["liquidity_baseline_analysis_id"],
+                "latest_grade": json.loads(row["latest_grade_json"]) if row["latest_grade_json"] else None,
+                "decision": row["decision"],
+                "recorded_at": row["recorded_at"],
+                "actor": row["actor"],
+                "closed_by_jones": row["status"] == "CLOSED",
+            }
+        finally:
+            conn.close()
+
+    def provider_attempts(self, job_id: str) -> list[dict]:
+        conn = self.database.connect()
+        try:
+            return [
+                {k: row[k] for k in ("attempt_id", "outcome", "started_at", "ended_at",
+                                     "failure_code", "model")}
+                for row in conn.execute(
+                    "SELECT * FROM project_a_provider_attempts WHERE job_id=? ORDER BY started_at,attempt_id",
+                    (job_id,),
+                ).fetchall()
+            ]
+        finally:
+            conn.close()
+
+    def job_status_history(self, job_id: str) -> list[dict]:
+        conn = self.database.connect()
+        try:
+            return [
+                {k: row[k] for k in ("status", "recorded_at", "worker_id", "failure_code", "detail")}
+                for row in conn.execute(
+                    "SELECT * FROM project_a_analysis_job_status_history WHERE job_id=? ORDER BY status_id",
+                    (job_id,),
+                ).fetchall()
+            ]
+        finally:
+            conn.close()
 
     def immutable_baseline(self, case_id: str) -> dict | None:
         conn = self.database.connect()

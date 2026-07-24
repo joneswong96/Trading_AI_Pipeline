@@ -13,8 +13,17 @@ or production evidence generation.
 Case persistence, deterministic LIQ identity/generation, retouch history,
 immutable LIQ baseline bindings, concurrent Case queries, durable Renko
 observation/projection, and restart-safe 10-second reorder recovery are
-implemented. Provider/output/broker activation and deployment are not
-implemented. This branch is **not deployable**.
+implemented. Operational hardening (Prompt 5) adds: a machine-enforced Python
+3.11 floor (see [PYTHON_RUNTIME_POLICY](PYTHON_RUNTIME_POLICY.md)); a
+self-driving, bounded, restart-safe quarantine sweep in the provider-disabled
+worker loop; a deterministic degraded-evidence gate that caps the materialised
+outcome (grade &le; B, no GO) while MACD 1m / EXP 1m are pending; scalable
+continuous Story Memory with a complete chain manifest and reproducible per-Case
+segments (no 128-analysis hard stop, fail-closed only over a hard byte limit);
+and a read-only Case Console with a classified health surface (see
+[CASE_CONSOLE](CASE_CONSOLE.md)). Provider/output/broker activation and
+deployment are **not** implemented. This branch is **not deployable** and is not
+Operating; no external outputs are active and no broker is connected.
 
 ## Safety invariants
 

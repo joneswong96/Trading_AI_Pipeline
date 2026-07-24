@@ -242,6 +242,8 @@ def _append_wake(event, decision):
 
 if __name__ == "__main__":
     import uvicorn
+    from project_a.runtime import enforce_python_floor
+    enforce_python_floor(component="ingest.webhook_server")
     project_a_config = ProjectAConfig.from_env()
     project_a_config.assert_safe()
     port = project_a_config.ingest_port

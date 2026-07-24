@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 
 from capture.base import ROOT
 
+from project_a.runtime import enforce_python_floor
+
 from .provider import request_manifest_sha256
 from .store import AnalysisStore
 
@@ -32,6 +34,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    enforce_python_floor(component="project_a_analysis.cli")
     args = _parser().parse_args(argv)
     store = AnalysisStore(args.db)
     if args.command == "jobs":

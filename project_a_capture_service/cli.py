@@ -12,6 +12,8 @@ import uvicorn
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
+from project_a.runtime import enforce_python_floor
+
 from .audit import AuditStore
 from .capture import CaptureEngine
 from .local_identity import attest_capture_listener
@@ -69,6 +71,7 @@ def _attest_configured_service(config: ServiceConfig) -> dict[str, object]:
 
 
 def main(argv=None) -> int:
+    enforce_python_floor(component="project_a_capture_service.cli")
     args = _parser().parse_args(argv)
     try:
         config = ServiceConfig.from_env()

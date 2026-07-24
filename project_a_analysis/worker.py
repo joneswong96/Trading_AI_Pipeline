@@ -25,6 +25,7 @@ import httpx
 
 from capture.base import ROOT
 from contracts import canonical_json
+from project_a.runtime import enforce_python_floor
 from project_a_capture_service.cdp import SCRIPT_ID, SCRIPT_SHA256, SCRIPT_VERSION
 from project_a_capture_service.schemas import (
     CAPTURE_INPUT_SCHEMA, CAPTURE_OUTPUT_SCHEMA, CAPTURE_PLAN_VERSION, CDP_ENDPOINT, TOOL_NAME,
@@ -294,6 +295,11 @@ class AnalysisWorker:
     def tick(self) -> dict[str, Any]:
         now = self.clock()
         self.store.heartbeat(worker_id=self.worker_id, provider_enabled=self.provider.enabled, at=now)
+        # Self-driving reorder quarantine sweep runs every tick, before any
+        # capture/provider work, so pending observations are projected or orphaned
+        # without waiting for the next LIQ or an operator. A sweep failure is
+        # recorded durably and returned; it never stops later work in this tick.
+        sweep = self.store.sweep_quarantine(worker_id=self.worker_id, at=self.clock())
         captures = 0
         pending = self.store.claim_capture_job(worker_id=self.worker_id, at=self.clock())
         for pending in (() if pending is None else (pending,)):
@@ -323,12 +329,14 @@ class AnalysisWorker:
                         "captured": 0, "processed": 0,
                         "status": retry["status"], "failure_code": retry["failure_code"]}
         if not self.provider.enabled:
-            return {"ok": True, "provider_enabled": False, "captured": captures, "processed": 0}
+            return {"ok": True, "provider_enabled": False, "captured": captures, "processed": 0,
+                    "sweep": sweep}
         job = self.store.claim_next(
             worker_id=self.worker_id, at=self.clock(), job_id=self.approved_job_id,
         )
         if job is None:
-            return {"ok": True, "provider_enabled": True, "captured": captures, "processed": 0}
+            return {"ok": True, "provider_enabled": True, "captured": captures, "processed": 0,
+                    "sweep": sweep}
         try:
             job, evidence = self.store.load_job_bundle(job["job_id"])
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
@@ -393,6 +401,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    enforce_python_floor(component="project_a_analysis.worker")
     args = _parser().parse_args(argv)
     if args.approve_one_shadow_request and (
         not args.once or not args.approved_job_id or not args.approved_request_sha256

@@ -188,6 +188,24 @@ CREATE TABLE IF NOT EXISTS project_a_analysis_worker_health (
   last_heartbeat_at TEXT NOT NULL,
   last_error_code TEXT
 );
+CREATE TABLE IF NOT EXISTS project_a_quarantine_sweep_health (
+  worker_id TEXT PRIMARY KEY,
+  last_attempt_at TEXT NOT NULL,
+  last_success_at TEXT,
+  last_failure_at TEXT,
+  last_failure_code TEXT,
+  last_projected INTEGER NOT NULL DEFAULT 0,
+  last_orphaned INTEGER NOT NULL DEFAULT 0,
+  last_scanned INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS project_a_story_memory_health (
+  story_id TEXT PRIMARY KEY REFERENCES project_a_analysis_stories(story_id),
+  recorded_at TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('OK','COMPACTION_LIMIT_EXCEEDED')),
+  analysis_count INTEGER NOT NULL,
+  canonical_bytes INTEGER NOT NULL,
+  detail TEXT
+);
 """
 CHECKSUM = "sha256:" + hashlib.sha256(SCHEMA.encode("utf-8")).hexdigest()
 

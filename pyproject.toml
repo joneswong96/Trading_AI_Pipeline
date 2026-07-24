@@ -1,0 +1,14 @@
+# Machine-readable runtime metadata for Project A (Prompt 5 operational hardening).
+# This is a virtual project: uv does NOT build or install it (tool.uv.package =
+# false), so the existing runbook command
+#   uv run --python 3.11 --with-requirements requirements.txt python -m ...
+# keeps working unchanged. The floor is additionally enforced at runtime by
+# project_a.runtime.enforce_python_floor for any direct interpreter invocation.
+[project]
+name = "trading-auto"
+version = "0.0.0"
+description = "Project A durable Case/Renko SHADOW analysis (provider-disabled)."
+requires-python = ">=3.11,<3.12"
+
+[tool.uv]
+package = false
