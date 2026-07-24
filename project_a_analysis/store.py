@@ -7,6 +7,7 @@ import math
 import os
 import sqlite3
 from dataclasses import dataclass
+from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
@@ -187,6 +188,38 @@ def _e1_delta_evidence_request(conn: sqlite3.Connection, story_id: str) -> dict[
     }
 
 
+def _lossless_decimal_str(value: Any) -> str:
+    """Deterministic, lossless decimal string for a canonical price value.
+
+    Canonical events carry prices as exact ``Decimal`` values; the MCP
+    ``CaptureToolRequest`` contract requires exact decimal strings. Render the
+    value as a plain decimal string (never through a binary float) so the
+    capture-request boundary is lossless — Decimals and ints render directly, and
+    a defensive float path routes through ``str`` to avoid a binary expansion.
+    """
+    if isinstance(value, bool):
+        raise RuntimeError("price value must not be boolean")
+    if isinstance(value, str):
+        Decimal(value)  # validate it is an exact decimal string
+        return value
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return format(Decimal(str(value)), "f")
+    raise RuntimeError("price value is not a supported numeric or decimal type")
+
+
+def _capture_liquidity_facts(facts: Mapping[str, Any]) -> dict[str, Any]:
+    """Capture-request boundary view: exact decimal string for price fields.
+
+    Only the capture request contract is affected; the dedupe/identity fingerprint
+    and the immutable baseline facts keep the canonical numeric representation.
+    """
+    return {**facts, "level_price": _lossless_decimal_str(facts["level_price"])}
+
+
 def _liquidity_event_facts(event: Mapping[str, Any]) -> dict[str, Any]:
     fields = (
         "producer_id", "producer_revision", "event", "level_id", "level_version",
@@ -341,7 +374,7 @@ def enqueue_analysis_trigger(
             "scope": capture_scope,
             "mode": "MCP_STRUCTURED_READS_AND_SCREENSHOTS",
             "accepted_request": effective_evidence_request,
-            "liquidity_event_facts": liquidity_event_facts,
+            "liquidity_event_facts": _capture_liquidity_facts(liquidity_event_facts),
         },
         "safety": {
             "symbol": "XAUUSD", "mode": "SHADOW", "execution_environment": "MT5_DEMO",

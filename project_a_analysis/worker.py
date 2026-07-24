@@ -59,6 +59,39 @@ class DisabledEvidenceCapture:
         return None
 
 
+def build_capture_arguments(job: dict[str, Any]) -> dict[str, Any]:
+    """Build the exact MCP capture-tool arguments from a durable analysis job.
+
+    The ``liquidity_event_facts`` carried in the job's request context already
+    satisfy the ``CaptureToolRequest`` contract (price fields are stored as exact
+    decimal strings at the capture-request boundary in the store). This is the
+    single place the worker turns a job into a capture request, so tests can
+    exercise the real cross-boundary contract without a live MCP round trip.
+    """
+    context = json.loads(job["request_context_json"])
+    capture_request = context["capture"]
+    accepted = capture_request.get("accepted_request", {})
+    capture_plan_sha256 = hashlib.sha256(canonical_json({
+        "structured_reads": accepted.get("structured_reads", []),
+        "screenshot_requests": accepted.get("screenshot_requests", []),
+    }).encode("utf-8")).hexdigest()
+    canonical_event = context["canonical_event"]
+    return {
+        "request_id": job["job_id"], "story_id": job["story_id"],
+        "analysis_id": job["analysis_id"], "stage": job["stage"],
+        "capture_scope": job["capture_scope"],
+        "canonical_event_id": job["canonical_event_id"],
+        "event_timestamp": canonical_event["source_bar_time"],
+        "liquidity_event_facts": capture_request["liquidity_event_facts"],
+        "expected_account": "Jonesy_Wong", "expected_symbol": "ICMARKETS:XAUUSD",
+        "required_capture_plan_version": CAPTURE_PLAN_VERSION,
+        "capture_plan_sha256": capture_plan_sha256,
+        "capture_request_sha256": hashlib.sha256(
+            canonical_json(capture_request).encode("utf-8")
+        ).hexdigest(),
+    }
+
+
 class McpToolCapture:
     """Invoke one configured, loopback MCP capture tool from the worker."""
 
@@ -102,28 +135,7 @@ class McpToolCapture:
             from mcp.client.streamable_http import streamable_http_client
         except ImportError as exc:
             raise ValueError("official MCP client package is unavailable") from exc
-        context = json.loads(job["request_context_json"])
-        capture_request = context["capture"]
-        accepted = capture_request.get("accepted_request", {})
-        capture_plan_sha256 = hashlib.sha256(canonical_json({
-            "structured_reads": accepted.get("structured_reads", []),
-            "screenshot_requests": accepted.get("screenshot_requests", []),
-        }).encode("utf-8")).hexdigest()
-        canonical_event = context["canonical_event"]
-        arguments = {
-            "request_id": job["job_id"], "story_id": job["story_id"],
-            "analysis_id": job["analysis_id"], "stage": job["stage"],
-            "capture_scope": job["capture_scope"],
-            "canonical_event_id": job["canonical_event_id"],
-            "event_timestamp": canonical_event["source_bar_time"],
-            "liquidity_event_facts": capture_request["liquidity_event_facts"],
-            "expected_account": "Jonesy_Wong", "expected_symbol": "ICMARKETS:XAUUSD",
-            "required_capture_plan_version": CAPTURE_PLAN_VERSION,
-            "capture_plan_sha256": capture_plan_sha256,
-            "capture_request_sha256": hashlib.sha256(
-                canonical_json(capture_request).encode("utf-8")
-            ).hexdigest(),
-        }
+        arguments = build_capture_arguments(job)
         self._attest_server_listener()
         async with httpx.AsyncClient(
             headers={"Authorization": "Bearer " + self.token},

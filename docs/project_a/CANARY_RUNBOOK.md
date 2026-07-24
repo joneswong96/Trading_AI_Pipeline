@@ -46,3 +46,22 @@ delta → replay idempotency → worker restart. Never a duplicate Case, provide
 network call, output, order, or live-DB write.
 
 Never copy canary DB rows into a production/runtime database.
+
+## Known blockers exposed by canary runs (not code defects)
+
+- **5B (fixed in 5B-R1):** the raw producer adapter canonicalised LIQ `level_price`
+  as a JSON number, which `CaptureToolRequest` (exact decimal string) rejected
+  before any capture request. Fixed by a lossless decimal-string conversion at the
+  capture-request boundary only (`store._capture_liquidity_facts`); the dedupe
+  fingerprint and immutable baseline facts keep the canonical numeric form. The
+  real capture request now reaches `begin_request` (canary `capture_requests>0`).
+- **5B-R1 remaining live-layout blocker:** the LIQ_BASELINE capture then fails
+  `STRUCTURED_READ_INCOMPLETE: 5m study /MACD|Convergence/ match count is 0`. A
+  read-only study inventory of the live `cpPWuLlN` layout shows MACD ("Moving
+  Average Convergence Divergence") and "Expansion Leg Signal V3" are on the **1m
+  volume-candles pane**, while the **5m standard-candles pane** (the plan's numeric
+  authority) has only Liquidity Levels V2 — **no MACD**. `read_9333_xau_macd_5m`
+  therefore finds nothing. This is a live TradingView layout condition, not a code
+  defect, and must be resolved by a human adding the MACD study to the 5m
+  standard-candles pane (or reconciling the capture plan with the layout). Do not
+  modify TradingView from tooling.
