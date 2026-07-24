@@ -27,6 +27,7 @@ from project_a.evidence_bundle import approved_source_identities
 from project_a.case_contract import is_case_creation_event
 from project_a.section2_pipeline import OfflineSection2Pipeline, Section2PipelineError
 from project_a_analysis.schema import ensure_schema as ensure_analysis_schema
+from project_a_analysis.case_schema import ensure_case_schema
 from project_a_analysis.store import enqueue_analysis_trigger
 
 from .config import ProjectAConfig
@@ -296,6 +297,7 @@ class ProjectARawProducerStore:
                 + "\nCOMMIT;"
             )
             ensure_analysis_schema(conn, applied_at)
+            ensure_case_schema(conn, applied_at)
             conn.execute(
                 "INSERT OR IGNORE INTO project_a_producer_adapter_meta(version,checksum) VALUES (?,?)",
                 (RAW_ADAPTER_SCHEMA_VERSION, RAW_ADAPTER_SCHEMA_CHECKSUM),
@@ -702,6 +704,7 @@ class ProjectARawProducerAdapter:
                     ),
                 )
                 research_wake = self._is_active_liq_touch(event, observed_at)
+                case_result: dict[str, Any] | None = None
                 analysis_evidence_request = None
                 evidence_key = self._liq_research_evidence_key(event) if research_wake else None
                 touch_fingerprint = self._liq_touch_fingerprint(event) if research_wake else None
@@ -749,6 +752,19 @@ class ProjectARawProducerAdapter:
                     analysis_evidence_request = request_document
                     request_bytes = canonical_json_bytes(request_document)
                     request_sha256 = hashlib.sha256(request_bytes).hexdigest()
+                    case_result = enqueue_analysis_trigger(
+                        conn,
+                        canonical_event=canonical_document,
+                        recorded_at=observed_at,
+                        evidence_request=analysis_evidence_request,
+                    )
+                    if case_result.get("reason") in {"LIQ_RETOUCH_CONFLICT", "NON_MONOTONIC_LIQ_RETOUCH"}:
+                        raise NumericStateError(case_result["reason"], "touch_count", "Case core rejected LIQ retouch")
+                    if case_result.get("retouched"):
+                        research_wake = False
+                    elif not case_result.get("queued") and not case_result.get("duplicate"):
+                        raise NumericStateError("CASE_CREATION_REJECTED", "event", "Case core rejected LIQ touch")
+                if research_wake:
                     conn.execute(
                         "INSERT INTO project_a_liq_research_requests("
                         "canonical_event_id,ingest_id,evidence_key,touch_fingerprint_sha256,"
@@ -782,12 +798,12 @@ class ProjectARawProducerAdapter:
                         ") VALUES (?,?,?)",
                         (event.canonical_event_id, "PENDING", received_at),
                     )
-                if research_wake or event.event == "RENKO_E1":
+                if event.event.startswith("RENKO_"):
                     enqueue_analysis_trigger(
                         conn,
                         canonical_event=canonical_document,
                         recorded_at=observed_at,
-                        evidence_request=analysis_evidence_request,
+                        evidence_request=None,
                     )
                 return RawProducerResult(
                     200, True, same_evidence_suppressed,
@@ -795,6 +811,8 @@ class ProjectARawProducerAdapter:
                     (
                         "LIQ_RESEARCH_WAKE_REQUESTED"
                         if research_wake
+                        else "LIQ_RETOUCH_APPLIED"
+                        if case_result is not None and case_result.get("retouched")
                         else "LIQ_RESEARCH_DUPLICATE_EVIDENCE_SUPPRESSED"
                         if same_evidence_suppressed
                         else "LIQ_RESEARCH_FAILED_CLOSED"

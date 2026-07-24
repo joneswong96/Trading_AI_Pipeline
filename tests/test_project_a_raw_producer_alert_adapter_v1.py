@@ -300,7 +300,7 @@ def test_semantic_duplicate_and_restart_replay_are_deterministic(tmp_path):
     assert len(_rows(path, "project_a_liq_research_requests")) == 1
 
 
-def test_genuine_retouch_starts_a_new_cycle_without_cooldown(tmp_path):
+def test_genuine_retouch_updates_case_without_a_second_baseline_request(tmp_path):
     path = tmp_path / "retouch.db"
     now = [datetime(2026, 7, 20, 1, 2, 5, tzinfo=timezone.utc)]
     adapter = ProjectARawProducerAdapter(_config(path), clock=lambda: now[0])
@@ -314,9 +314,9 @@ def test_genuine_retouch_starts_a_new_cycle_without_cooldown(tmp_path):
     )
     assert adapter.receive(_raw(first)).research_wake is True
     now[0] = datetime(2026, 7, 20, 1, 7, 5, tzinfo=timezone.utc)
-    assert adapter.receive(_raw(retouch)).research_wake is True
+    assert adapter.receive(_raw(retouch)).research_wake is False
     queued = _rows(path, "project_a_liq_research_requests")
-    assert [row["touch_count"] for row in queued] == [1, 2]
+    assert [row["touch_count"] for row in queued] == [1]
     assert all(row["request_status"] == "PENDING" for row in queued)
 
 

@@ -1,12 +1,20 @@
 # Project A Case Contract V1
 
-**Status:** `APPROVED_AUTHORITY_NOT_IMPLEMENTED`
+**Status:** `APPROVED_AUTHORITY_PARTIALLY_IMPLEMENTED`
 **Contract:** `project_a.case_contract/1.0`
 **Scope:** vocabulary, admission constraints, and required future runtime behavior.
 
 This is the canonical authority for a Project A Case. It does not authorize a
 runtime migration, provider request, writer, broker, order, TradingView change,
 or production evidence generation.
+
+## Implementation status
+
+Case persistence, deterministic LIQ identity/generation, retouch history,
+immutable LIQ baseline bindings, concurrent Case queries, and the 60-minute
+eligibility boundary are implemented. Renko projection, lifecycle sweeping,
+provider/output/broker activation, and deployment are not implemented. This
+branch is **not deployable**.
 
 ## Safety invariants
 

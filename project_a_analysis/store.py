@@ -13,8 +13,9 @@ from typing import Any, Mapping
 
 from contracts import PROJECT_A_GRADE_SCHEMA_V1, canonical_json, validate_contract
 from ingest.project_a.database import ProjectADatabase
-from project_a.case_contract import case_creation_rejection
+from project_a.case_contract import CASE_TERMINAL_STATES, CASE_TTL_SECONDS, case_creation_rejection
 
+from .case_schema import ensure_case_schema
 from .schema import ensure_schema
 
 
@@ -173,6 +174,34 @@ def _liquidity_event_facts(event: Mapping[str, Any]) -> dict[str, Any]:
     return facts
 
 
+def _case_identity(event: Mapping[str, Any], generation: int) -> tuple[str, str]:
+    identity = {
+        "initial_canonical_event_id": str(event["canonical_event_id"]),
+        "level_id": str(event["level_id"]),
+        "level_version": str(event["level_version"]),
+        "generation": generation,
+    }
+    digest = _sha(identity)
+    return "case_" + digest[:32], digest
+
+
+def _case_audit(conn: sqlite3.Connection, *, case_id: str | None, at: str,
+                action: str, document: Mapping[str, Any]) -> None:
+    conn.execute(
+        "INSERT INTO project_a_case_audit(case_id,recorded_at,action,document_json) VALUES (?,?,?,?)",
+        (case_id, at, action, canonical_json(dict(document))),
+    )
+
+
+def _case_state(conn: sqlite3.Connection, *, case_id: str, version: int, status: str,
+                code: str, at: str, detail: Mapping[str, Any]) -> None:
+    conn.execute(
+        "INSERT INTO project_a_case_state_history(case_id,case_version,status,transition_code,recorded_at,detail_json) "
+        "VALUES (?,?,?,?,?,?)",
+        (case_id, version, status, code, at, canonical_json(dict(detail))),
+    )
+
+
 def enqueue_analysis_trigger(
     conn: sqlite3.Connection,
     *,
@@ -189,70 +218,89 @@ def enqueue_analysis_trigger(
     event_name = str(canonical_event.get("event"))
     event_id = str(canonical_event["canonical_event_id"])
     at = utc_z(recorded_at)
-    if event_name not in {"LIQ_TOUCH", "RENKO_E1"}:
+    if event_name.startswith("RENKO_"):
+        return {"queued": False, "reason": "CASE_PROJECTION_NOT_IMPLEMENTED"}
+    if event_name != "LIQ_TOUCH":
         return {"queued": False, "reason": "NOT_ANALYSIS_TRIGGER"}
 
-    if event_name == "LIQ_TOUCH":
-        rejection = case_creation_rejection(canonical_event)
-        if rejection is not None:
-            return {"queued": False, "reason": rejection}
+    rejection = case_creation_rejection(canonical_event)
+    if rejection is not None:
+        return {"queued": False, "reason": rejection}
 
-    if event_name == "RENKO_E1":
-        story = _active_story(conn, before_source_time=str(canonical_event["source_bar_time"]))
-        if story is None:
-            conn.execute(
-                "INSERT OR IGNORE INTO project_a_orphan_e1_telemetry("
-                "canonical_event_id,recorded_at,reason,provider_called) VALUES (?,?,?,0)",
-                (event_id, at, "NO_PRIOR_ACTIVE_LIQ_STORY"),
+    liquidity_event_facts = _liquidity_event_facts(canonical_event)
+    fingerprint = _sha({"liquidity_facts": liquidity_event_facts, "confirmed": True})
+    level_id = str(liquidity_event_facts["level_id"])
+    level_version = str(liquidity_event_facts["level_version"])
+    touch_count = int(liquidity_event_facts["touch_count"])
+    source_time = str(liquidity_event_facts["source_bar_time"])
+    existing_event = conn.execute(
+        "SELECT case_id FROM project_a_case_event_history WHERE canonical_event_id=?", (event_id,)
+    ).fetchone()
+    if existing_event is not None:
+        case = conn.execute("SELECT * FROM project_a_cases WHERE case_id=?", (existing_event["case_id"],)).fetchone()
+        return {"queued": False, "duplicate": True, "reason": "CASE_EVENT_DUPLICATE",
+                "case_id": case["case_id"], "story_id": conn.execute(
+                    "SELECT story_id FROM project_a_case_story_map WHERE case_id=?", (case["case_id"],)
+                ).fetchone()["story_id"]}
+
+    prior = conn.execute(
+        "SELECT * FROM project_a_cases WHERE level_id=? AND level_version=? "
+        "ORDER BY generation DESC LIMIT 1", (level_id, level_version),
+    ).fetchone()
+    if prior is not None:
+        prior_event = conn.execute(
+            "SELECT * FROM project_a_case_event_history WHERE case_id=? "
+            "ORDER BY event_history_id DESC LIMIT 1", (prior["case_id"],),
+        ).fetchone()
+        active = prior["status"] not in CASE_TERMINAL_STATES and prior["expires_at"] > at
+        if touch_count <= prior_event["touch_count"] or source_time <= prior_event["source_bar_time"]:
+            same_identity = (touch_count == prior_event["touch_count"] and source_time == prior_event["source_bar_time"])
+            same_facts = same_identity and fingerprint == prior_event["liquidity_fingerprint_sha256"]
+            code = "CASE_EVENT_DUPLICATE" if same_facts else (
+                "LIQ_RETOUCH_CONFLICT" if same_identity else "NON_MONOTONIC_LIQ_RETOUCH"
             )
-            _audit(conn, at=at, action="ORPHAN_E1_RECORDED", document={"canonical_event_id": event_id})
-            return {"queued": False, "orphan": True, "reason": "NO_PRIOR_ACTIVE_LIQ_STORY"}
-        story_id = story["story_id"]
-        row = conn.execute(
-            "SELECT COALESCE(MAX(e1_count),0) AS count FROM project_a_analysis_jobs "
-            "WHERE story_id=? AND stage='E1_DELTA'", (story_id,),
-        ).fetchone()
-        e1_count = int(row["count"]) + 1
-        stage = "E1_DELTA"
-        capture_scope = "BOUNDED_DELTA"
-        latest = _latest_result(conn, story_id)
-        parent_analysis_id = latest["analysis_id"] if latest else None
-        context = _bounded_story_context(conn, story_id)
-        effective_evidence_request = _e1_delta_evidence_request(conn, story_id)
-        baseline_row = conn.execute(
-            "SELECT request_context_json FROM project_a_analysis_jobs WHERE story_id=? "
-            "AND stage='LIQ_BASELINE' ORDER BY requested_at LIMIT 1",
-            (story_id,),
-        ).fetchone()
-        if baseline_row is None:
-            raise RuntimeError("E1 requires immutable LIQ capture facts")
-        liquidity_event_facts = json.loads(
-            baseline_row["request_context_json"]
-        )["capture"]["liquidity_event_facts"]
+            _case_audit(conn, case_id=prior["case_id"], at=at, action=code,
+                        document={"canonical_event_id": event_id, "touch_count": touch_count,
+                                  "source_bar_time": source_time})
+            return {"queued": False, "duplicate": same_facts, "reason": code,
+                    "case_id": prior["case_id"]}
+        if active:
+            next_version = int(prior["case_version"]) + 1
+            conn.execute("UPDATE project_a_cases SET case_version=? WHERE case_id=?",
+                         (next_version, prior["case_id"]))
+            conn.execute(
+                "INSERT INTO project_a_case_event_history(case_id,canonical_event_id,event_kind,touch_count,"
+                "source_bar_time,liquidity_fingerprint_sha256,facts_json,recorded_at) VALUES (?,?,"
+                "'LIQ_RETOUCH',?,?,?,?,?)",
+                (prior["case_id"], event_id, touch_count, source_time, fingerprint,
+                 canonical_json(liquidity_event_facts), at),
+            )
+            _case_state(conn, case_id=prior["case_id"], version=next_version, status=prior["status"],
+                        code="LIQ_RETOUCH", at=at, detail={"canonical_event_id": event_id})
+            _case_audit(conn, case_id=prior["case_id"], at=at, action="LIQ_RETOUCH_APPLIED",
+                        document={"canonical_event_id": event_id, "case_version": next_version})
+            story_id = conn.execute("SELECT story_id FROM project_a_case_story_map WHERE case_id=?",
+                                    (prior["case_id"],)).fetchone()["story_id"]
+            return {"queued": False, "retouched": True, "reason": "LIQ_RETOUCH_APPLIED",
+                    "case_id": prior["case_id"], "story_id": story_id, "case_version": next_version}
+        generation = int(prior["generation"]) + 1
     else:
-        story_id = _digest("story_", event_id, at)
-        conn.execute(
-            "INSERT INTO project_a_analysis_stories(story_id,liquidity_event_id,symbol,feed,"
-            "created_at,mode,execution_environment,live_execution,order_placement) "
-            "VALUES (?,?,?,?,?,'SHADOW','MT5_DEMO',0,0)",
-            (story_id, event_id, "XAUUSD", "ICMARKETS", at),
-        )
-        stage = "LIQ_BASELINE"
-        capture_scope = "FULL_BASELINE"
-        e1_count = 0
-        parent_analysis_id = None
-        context = {
-            "story": {"story_id": story_id, "symbol": "XAUUSD", "feed": "ICMARKETS"},
-            "latest_materialised_state": None,
-            "prior_analysis_summaries": [],
-            "big_picture": {"symbol": "XAUUSD", "feed": "ICMARKETS", "status": "TO_BE_CAPTURED"},
-        }
-        effective_evidence_request = dict(evidence_request or {})
-        liquidity_event_facts = _liquidity_event_facts(canonical_event)
-        _audit(
-            conn, at=at, action="STORY_CREATED", story_id=story_id,
-            document={"liquidity_event_id": event_id, "e1_count": 0},
-        )
+        generation = 1
+
+    case_id, identity_sha256 = _case_identity(canonical_event, generation)
+    expires_at = utc_z(recorded_at + timedelta(seconds=CASE_TTL_SECONDS))
+    story_id = _digest("story_", case_id)
+    stage = "LIQ_BASELINE"
+    capture_scope = "FULL_BASELINE"
+    e1_count = 0
+    parent_analysis_id = None
+    context = {
+        "story": {"story_id": story_id, "case_id": case_id, "symbol": "XAUUSD", "feed": "ICMARKETS"},
+        "latest_materialised_state": None,
+        "prior_analysis_summaries": [],
+        "big_picture": {"symbol": "XAUUSD", "feed": "ICMARKETS", "status": "TO_BE_CAPTURED"},
+    }
+    effective_evidence_request = dict(evidence_request or {})
 
     analysis_id = _digest("analysis_", story_id, event_id, stage, str(e1_count))
     job_id = _digest("job_", analysis_id)
@@ -279,6 +327,23 @@ def enqueue_analysis_trigger(
     }
     context_json = canonical_json(request_context)
     conn.execute(
+        "INSERT INTO project_a_cases(case_id,identity_sha256,generation,initial_canonical_event_id,"
+        "level_id,level_version,symbol,feed,opened_at,expires_at,status,case_version,created_at) "
+        "VALUES (?,?,?,?,?,?,? ,? ,?,?, 'BASELINE_PENDING',1,?)",
+        (case_id, identity_sha256, generation, event_id, level_id, level_version, "XAUUSD", "ICMARKETS",
+         at, expires_at, at),
+    )
+    conn.execute(
+        "INSERT INTO project_a_analysis_stories(story_id,liquidity_event_id,symbol,feed,"
+        "created_at,mode,execution_environment,live_execution,order_placement) "
+        "VALUES (?,?,?,?,?,'SHADOW','MT5_DEMO',0,0)",
+        (story_id, event_id, "XAUUSD", "ICMARKETS", at),
+    )
+    conn.execute("INSERT INTO project_a_case_story_map(case_id,story_id,mapped_at) VALUES (?,?,?)",
+                 (case_id, story_id, at))
+    _audit(conn, at=at, action="STORY_CREATED", story_id=story_id,
+           document={"liquidity_event_id": event_id, "case_id": case_id, "e1_count": 0})
+    conn.execute(
         "INSERT INTO project_a_analysis_jobs(job_id,analysis_id,story_id,canonical_event_id,"
         "parent_analysis_id,stage,e1_count,requested_at,capture_scope,evidence_acquisition_mode,"
         "request_context_json,request_context_sha256,provider_tools_enabled,writer_enabled,"
@@ -291,13 +356,27 @@ def enqueue_analysis_trigger(
         "INSERT INTO project_a_analysis_job_status_history(job_id,status,recorded_at) "
         "VALUES (?,'PENDING_CAPTURE',?)", (job_id, at),
     )
+    conn.execute(
+        "INSERT INTO project_a_case_event_history(case_id,canonical_event_id,event_kind,touch_count,"
+        "source_bar_time,liquidity_fingerprint_sha256,facts_json,recorded_at) VALUES (?,?,'INITIAL_LIQ',?,?,?,?,?)",
+        (case_id, event_id, touch_count, source_time, fingerprint, canonical_json(liquidity_event_facts), at),
+    )
+    conn.execute(
+        "INSERT INTO project_a_case_baselines(case_id,initial_canonical_event_id,liquidity_fingerprint_sha256,"
+        "liquidity_facts_json,baseline_analysis_id,baseline_job_id,bound_at) VALUES (?,?,?,?,?,?,?)",
+        (case_id, event_id, fingerprint, canonical_json(liquidity_event_facts), analysis_id, job_id, at),
+    )
+    _case_state(conn, case_id=case_id, version=1, status="BASELINE_PENDING", code="CASE_CREATED", at=at,
+                detail={"initial_canonical_event_id": event_id, "expires_at": expires_at})
+    _case_audit(conn, case_id=case_id, at=at, action="CASE_CREATED",
+                document={"generation": generation, "initial_canonical_event_id": event_id})
     _audit(
         conn, at=at, action="ANALYSIS_JOB_QUEUED", story_id=story_id, job_id=job_id,
         document={"analysis_id": analysis_id, "stage": stage, "e1_count": e1_count,
                   "parent_analysis_id": parent_analysis_id, "capture_scope": capture_scope},
     )
-    return {"queued": True, "story_id": story_id, "job_id": job_id,
-            "analysis_id": analysis_id, "stage": stage, "e1_count": e1_count}
+    return {"queued": True, "case_id": case_id, "generation": generation, "story_id": story_id,
+            "job_id": job_id, "analysis_id": analysis_id, "stage": stage, "e1_count": e1_count}
 
 
 @dataclass(frozen=True)
@@ -616,6 +695,7 @@ class AnalysisStore:
         conn = self.database.connect()
         try:
             ensure_schema(conn, applied)
+            ensure_case_schema(conn, applied)
         finally:
             conn.close()
 
@@ -806,6 +886,23 @@ class AnalysisStore:
                 (capture_id, job_id, at_text, manifest_json, manifest_sha,
                  structured_json, canonical_json(image_manifest)),
             )
+            if job["stage"] == "LIQ_BASELINE":
+                case = conn.execute(
+                    "SELECT m.case_id FROM project_a_case_story_map m JOIN project_a_analysis_jobs j "
+                    "ON j.story_id=m.story_id WHERE j.job_id=?", (job_id,)
+                ).fetchone()
+                if case is not None:
+                    bound = conn.execute(
+                        "SELECT capture_manifest_sha256 FROM project_a_case_baseline_captures WHERE case_id=?",
+                        (case["case_id"],),
+                    ).fetchone()
+                    if bound is not None and bound["capture_manifest_sha256"] != manifest_sha:
+                        raise RuntimeError("immutable Case baseline capture conflicts")
+                    if bound is None:
+                        conn.execute(
+                            "INSERT INTO project_a_case_baseline_captures(case_id,capture_manifest_sha256,captured_at) "
+                            "VALUES (?,?,?)", (case["case_id"], manifest_sha, at_text),
+                        )
             conn.execute(
                 "INSERT INTO project_a_analysis_job_status_history(job_id,status,recorded_at) "
                 "VALUES (?,'CAPTURED',?)", (job_id, at_text),
@@ -1078,6 +1175,72 @@ class AnalysisStore:
                 "ORDER BY j.requested_at,j.job_id", ((status,) if status else ()),
             ).fetchall()
             return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
+    def active_cases(self, *, at: datetime) -> list[dict]:
+        at_text = utc_z(at)
+        conn = self.database.connect()
+        try:
+            rows = conn.execute(
+                "SELECT c.*,m.story_id FROM project_a_cases c JOIN project_a_case_story_map m ON m.case_id=c.case_id "
+                "WHERE c.expires_at>? AND c.status NOT IN ('REJECTED','EXPIRED','INVALIDATED','CLOSED') "
+                "ORDER BY c.opened_at,c.case_id", (at_text,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
+    def case_by_id(self, case_id: str) -> dict | None:
+        conn = self.database.connect()
+        try:
+            row = conn.execute(
+                "SELECT c.*,m.story_id FROM project_a_cases c JOIN project_a_case_story_map m ON m.case_id=c.case_id "
+                "WHERE c.case_id=?", (case_id,),
+            ).fetchone()
+            return None if row is None else dict(row)
+        finally:
+            conn.close()
+
+    def cases_by_level(self, level_id: str, level_version: str) -> list[dict]:
+        conn = self.database.connect()
+        try:
+            return [dict(row) for row in conn.execute(
+                "SELECT c.*,m.story_id FROM project_a_cases c JOIN project_a_case_story_map m ON m.case_id=c.case_id "
+                "WHERE c.level_id=? AND c.level_version=? ORDER BY c.generation",
+                (level_id, level_version),
+            ).fetchall()]
+        finally:
+            conn.close()
+
+    def case_event_history(self, case_id: str) -> list[dict]:
+        conn = self.database.connect()
+        try:
+            return [dict(row) for row in conn.execute(
+                "SELECT * FROM project_a_case_event_history WHERE case_id=? ORDER BY event_history_id", (case_id,)
+            ).fetchall()]
+        finally:
+            conn.close()
+
+    def case_state(self, case_id: str) -> dict | None:
+        return self.case_by_id(case_id)
+
+    def immutable_baseline(self, case_id: str) -> dict | None:
+        conn = self.database.connect()
+        try:
+            row = conn.execute(
+                "SELECT b.*,c.capture_manifest_sha256,c.captured_at FROM project_a_case_baselines b "
+                "LEFT JOIN project_a_case_baseline_captures c ON c.case_id=b.case_id WHERE b.case_id=?", (case_id,)
+            ).fetchone()
+            return None if row is None else dict(row)
+        finally:
+            conn.close()
+
+    def story_mapping(self, case_id: str) -> dict | None:
+        conn = self.database.connect()
+        try:
+            row = conn.execute("SELECT * FROM project_a_case_story_map WHERE case_id=?", (case_id,)).fetchone()
+            return None if row is None else dict(row)
         finally:
             conn.close()
 

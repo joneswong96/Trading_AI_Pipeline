@@ -288,44 +288,31 @@ def test_liq_creates_full_analysis_provider_request_and_materialised_story(tmp_p
     story = store.active_story()
     assert story["latest_materialised_state"]["e1_count"] == 0
     assert story["latest_materialised_state"]["latest_grade"]["recommendation"] == "WAIT"
+    case = store.active_cases(at=clock())[0]
+    assert store.immutable_baseline(case["case_id"])["capture_manifest_sha256"]
     assert store.audit()["chain_valid"] is True
     assert store.audit()["records"][-1]["action"] == "VALIDATED_GRADE_MATERIALISED"
 
 
-def test_e1_delta_loads_previous_story_context_and_every_e1_is_analysed(tmp_path):
+def test_intermediate_e1_intake_is_fail_closed_until_case_projection_exists(tmp_path):
     path, clock, ingest, store, capture, provider, worker = make_system(tmp_path)
     assert ingest.receive(raw(liq())).accepted
     worker.tick()
     for number in (1, 2):
         clock.value = datetime(2026, 7, 20, 1, 2, 20 + number, tzinfo=timezone.utc)
         assert ingest.receive(raw(e1(number))).accepted
-        outcome = worker.tick()
-        assert outcome["status"] == "COMPLETED"
-    calls = [call for call in provider.calls if call[0]["stage"] == "E1_DELTA"]
-    assert [call[0]["e1_count"] for call in calls] == [1, 2]
-    second = build_request_document(calls[1][0], calls[1][1])
-    assert set(second["analyst_context"]) == {
-        "latest_materialised_state", "prior_analysis_summaries", "latest_event", "latest_delta_evidence"
-    }
-    assert len(second["image_manifest"]) == 2
-    assert len(second["analyst_context"]["prior_analysis_summaries"]) == 2
-    liq_facts = [
-        json.loads(job["request_context_json"])["capture"]["liquidity_event_facts"]
-        for job in capture.calls
-    ]
-    assert len(liq_facts) == 3
-    assert liq_facts[1] == liq_facts[0] == liq_facts[2]
-    assert store.active_story()["latest_materialised_state"]["e1_count"] == 2
+        assert worker.tick()["processed"] == 0
+    assert [call[0]["stage"] for call in provider.calls] == ["LIQ_BASELINE"]
 
 
-def test_e1_before_liq_is_orphan_telemetry_without_story_or_provider(tmp_path):
+def test_e1_before_liq_is_quarantined_without_story_or_provider(tmp_path):
     path, clock, ingest, store, capture, provider, worker = make_system(tmp_path)
     clock.value = datetime(2026, 7, 20, 1, 2, 20, tzinfo=timezone.utc)
     assert ingest.receive(raw(e1())).accepted
     assert store.inspect_jobs() == [] and store.active_story() is None
     assert worker.tick()["processed"] == 0 and provider.calls == []
     with sqlite3.connect(path) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM project_a_orphan_e1_telemetry").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM project_a_orphan_e1_telemetry").fetchone()[0] == 0
 
 
 def test_incomplete_capture_never_calls_provider(tmp_path):
@@ -544,7 +531,7 @@ def test_one_request_approval_is_bound_to_job_and_manifest(tmp_path):
     assert provider.calls == []
 
 
-def test_failed_baseline_blocks_later_e1_provider_call(tmp_path):
+def test_failed_baseline_has_no_intermediate_e1_provider_path(tmp_path):
     path, clock, ingest, store, capture, provider, worker = make_system(tmp_path)
     ingest.receive(raw(liq()))
     failed = FakeProvider(ProviderFailure("MODEL_TIMEOUT", "timeout", True))
@@ -556,22 +543,19 @@ def test_failed_baseline_blocks_later_e1_provider_call(tmp_path):
     outcome = AnalysisWorker(store=store, capture=capture, provider=healthy,
                              worker_id="e1-blocked", clock=clock).tick()
     assert outcome["processed"] == 0 and healthy.calls == []
-    assert len(store.inspect_jobs("CAPTURED")) == 1
+    assert store.inspect_jobs("CAPTURED") == []
     assert store.active_story()["latest_materialised_state"] is None
 
 
-def test_story_jobs_are_serialised_across_workers(tmp_path):
+def test_intermediate_e1_events_do_not_create_jobs_across_workers(tmp_path):
     path, clock, ingest, store, capture, provider, worker = make_system(tmp_path)
     ingest.receive(raw(liq()))
     worker.tick()
     for number in (1, 2):
         clock.value = datetime(2026, 7, 20, 1, 2, 20 + number, tzinfo=timezone.utc)
         assert ingest.receive(raw(e1(number))).accepted
-    while (pending := store.claim_capture_job(worker_id="test-capture", at=clock())) is not None:
-        record_claimed(store, pending, capture.capture(pending), clock)
-    first = store.claim_next(worker_id="worker-one", at=clock())
-    assert first["e1_count"] == 1
-    assert store.claim_next(worker_id="worker-two", at=clock()) is None
+    assert store.claim_capture_job(worker_id="test-capture", at=clock()) is None
+    assert store.claim_next(worker_id="worker-one", at=clock()) is None
 
 
 def test_closing_newest_liq_story_never_resurrects_older_story(tmp_path):
@@ -592,7 +576,7 @@ def test_closing_newest_liq_story_never_resurrects_older_story(tmp_path):
     clock.value = datetime(2026, 7, 20, 1, 7, 11, tzinfo=timezone.utc)
     assert ingest.receive(raw(late_e1)).accepted
     with sqlite3.connect(path) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM project_a_orphan_e1_telemetry").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM project_a_orphan_e1_telemetry").fetchone()[0] == 0
 
 
 def test_capture_must_bind_job_freshness_and_screenshot(tmp_path):
