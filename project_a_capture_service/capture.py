@@ -361,11 +361,14 @@ def _fields_for(
             fields["opposing_bars"][tf] = int((bar["close"] - bar["open"]) * displacement < 0)
             fields["source_bar_time"][tf] = _source_time(bar)
         fields["confirmed"] = True
-    elif kind == "SNR_HPA_CONTEXT":
+    elif kind == "LIQUIDITY_LEVELS_V2":
+        # SNR is Liquidity Levels V2 — one concept, one evidence authority. Match
+        # the exact approved Liquidity Levels V2 study identity, not a broad
+        # support/resistance family.
         levels, structure, momentum, times = {}, {}, {}, {}
         for tf, chart in charts.items():
-            snr = _study(chart, r"SNR|HPA|support|resistance")
-            values = _plot_values(snr, "closed")
+            liquidity = _study(chart, r"Liquidity Levels V2")
+            values = _plot_values(liquidity, "closed")
             bar = _bar(chart, "closed_bar")
             previous = _bar(chart, "previous_closed_bar")
             levels[tf] = values

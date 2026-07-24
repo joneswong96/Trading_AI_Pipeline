@@ -162,7 +162,7 @@ def test_liq_touch_composes_the_complete_offline_request_chain():
         request.source.layout_id for request in result.evidence_bundle_request.screenshot_requests
     }
     assert {request.read_kind for request in result.evidence_bundle_request.structured_reads} >= {
-        "CURRENT_FORMING_PRICE", "EXPANSION_CONTEXT", "SNR_HPA_CONTEXT",
+        "CURRENT_FORMING_PRICE", "EXPANSION_CONTEXT", "LIQUIDITY_LEVELS_V2",
         "STANDARD_MACD", "RENKO_STATE", "DXY_CONTEXT",
     }
     assert len(result.evidence_bundle_request.screenshot_requests) == 5

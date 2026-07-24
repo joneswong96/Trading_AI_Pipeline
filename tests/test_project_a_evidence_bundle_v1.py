@@ -96,7 +96,7 @@ def test_liq_touch_starts_research_and_compiles_complete_capture(sources):
     assert request.trigger.full_capture_requested is True
     assert {item.read_kind for item in request.structured_reads} == {
         "CURRENT_FORMING_PRICE", "CLOSED_OHLC", "STANDARD_MACD",
-        "EXPANSION_CONTEXT", "SNR_HPA_CONTEXT",
+        "EXPANSION_CONTEXT", "LIQUIDITY_LEVELS_V2",
         "DXY_CONTEXT", "DXY_SUPPLEMENTAL", "RENKO_STATE", "SHORT_TERM_PRICE_ACTION",
     }
     assert len(request.screenshot_requests) == 5

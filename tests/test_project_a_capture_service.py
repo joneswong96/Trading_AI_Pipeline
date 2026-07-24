@@ -75,7 +75,8 @@ def chart(interval: str, symbol: str, seconds: int):
     if interval in {"1", "5", "15", "30"} and "XAUUSD" in symbol:
         studies.extend([study("MACD 12 26 close 9"), study("Average True Range", (2.0, 2.0, 2.0))])
     if interval in {"1", "5"}:
-        studies.extend([study("Liquidity V2", (3398.0, 3402.0, 3400.0)), study("SNR HPA", (3395.0, 3405.0, 1.0))])
+        # SNR is Liquidity Levels V2 — one study, one authority (no separate SNR study).
+        studies.append(study("Liquidity Levels V2 5m Body MTF Confluence", (3398.0, 3402.0, 3400.0)))
     if interval == "5S":
         studies.append(study("Synthetic Renko Sniper E1", (7.0, 3.0, 1.0)))
     return {
@@ -466,9 +467,12 @@ def test_current_quote_persists_exact_bid_ask_spread_and_provenance(tmp_path):
 def test_current_liq_and_atr_do_not_require_indicator_plot_series(tmp_path):
     backend = FakeBackend()
     chart_5m = backend.states["xau_intraday"]["charts"][1]
+    # ATR is computed from confirmed bars, not an indicator plot series; drop the
+    # ATR study to prove it. The Liquidity Levels V2 study stays — it is the single
+    # level authority feeding its own read.
     chart_5m["studies"] = [
         item for item in chart_5m["studies"]
-        if "Liquidity" not in item["description"] and "Average True Range" not in item["description"]
+        if "Average True Range" not in item["description"]
     ]
     capture, _ = engine(tmp_path, backend)
     result = capture.capture(request())

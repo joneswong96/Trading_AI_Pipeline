@@ -54,8 +54,11 @@ E1_READ_IDS = frozenset({
     "read_9333_xau_5s_price_action",
 })
 E1_SCREENSHOT_IDS = frozenset({"screenshot_9333_xau_intraday", "screenshot_9333_renko"})
+# Frozen plan hashes are pinned per CAPTURE_PLAN_VERSION. The 1.4 migration
+# renamed the legacy SNR read to the explicit Liquidity Levels V2 read, changing
+# the LIQ_BASELINE plan; E1_DELTA is unaffected (the read is baseline-only).
 PLAN_SHA256S = {
-    "LIQ_BASELINE": "57dbff7d8685faf736a628a657610df722bd9a7268eddabcc107555d70fbefb9",
+    "LIQ_BASELINE": "0dcced2ee2937d946dcb30a195f7c1150f4dcb821b112ccd22a34f5c44689fc0",
     "E1_DELTA": "a31d3ca83d29a681d2962a53ebd132f0f44d8095898b0883ecb823335a0eee63",
 }
 

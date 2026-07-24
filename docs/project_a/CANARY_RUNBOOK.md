@@ -76,3 +76,29 @@ Never copy canary DB rows into a production/runtime database.
   does not match the SNR/HPA contract). Next gate: a human adds a support/resistance
   (SNR/HPA) study whose description matches `SNR|HPA|support|resistance` to the 5m
   standard-candles pane; do not weaken the read or alter TradingView from tooling.
+- **5B ontology reset (current authority — supersedes the SNR/HPA notes above,
+  which are LEGACY / NON-AUTHORITATIVE progression history):** per Jones's product
+  decision, **SNR = Liquidity Levels V2** — one concept, one evidence authority.
+  The capture pipeline no longer has a separate SNR/HPA study, read, kind, or
+  regex, and **HPA is removed** from the active Case/Renko runtime surface. The
+  active LIQ_BASELINE plan now reads `read_9333_xau_liquidity_levels_v2`
+  (`LIQUIDITY_LEVELS_V2`) matching the exact study identity "Liquidity Levels V2",
+  under capture plan version `project_a.capture_plan/1.4` (new LIQ_BASELINE hash;
+  E1_DELTA unchanged). `tests/test_project_a_ontology_liquidity_levels_v2.py`
+  guards the active surface against reintroduction of HPA or an independent SNR
+  model. The legacy Section-2 wire contracts and the M0 `/analyze` system retain
+  their own historical SNR/HPA and are not part of the current Case/Renko runtime.
+- **5B ontology-reset remaining blocker (capture read-shape, not ontology):** with
+  the identity now correct, the capture finds the Liquidity Levels V2 study on the
+  5m pane but the read fails `STRUCTURED_READ_INCOMPLETE: study values or plot
+  metadata are missing`. A read-only inspection shows the live "Liquidity Levels V2
+  – 5m Body – MTF Confluence" study exposes `closed=None`, `current=None`,
+  `plots=[]` — it is a line/box drawing indicator with no `plot()` series, and the
+  fixed SHA-attested read-state script `tradingview_read_state` v1.1 does not
+  extract line/box drawings. The `_plot_values`-based read therefore has nothing to
+  read. (The pre-migration SNR/HPA regex read would also have failed — it matched no
+  live study.) Next gate (design + capture-script decision, not this task): either
+  extend the attested read-state capture script to expose Liquidity Levels V2
+  line/box level values, or redefine what the LIQUIDITY_LEVELS_V2 read extracts
+  (e.g., level context from the immutable LIQ_V2 event rather than the drawing
+  study). Do not weaken the read or alter TradingView to obtain green.

@@ -102,7 +102,7 @@ def test_sole_active_liq_and_compatibility_inputs_precede_legacy_parser(
         request = json.loads(queued["evidence_request_json"])
         assert request["trigger"]["level"] == "LIQ_RESEARCH_CAPTURE"
         assert {item["read_kind"] for item in request["structured_reads"]} >= {
-            "CURRENT_FORMING_PRICE", "EXPANSION_CONTEXT", "SNR_HPA_CONTEXT",
+            "CURRENT_FORMING_PRICE", "EXPANSION_CONTEXT", "LIQUIDITY_LEVELS_V2",
             "STANDARD_MACD", "RENKO_STATE", "SHORT_TERM_PRICE_ACTION",
         }
         assert len(request["screenshot_requests"]) == 5

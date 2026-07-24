@@ -458,7 +458,7 @@ class Port9333RequestAdapter:
                 ("5m",), closed_bars_only=True,
             ),
             StructuredReadRequest(
-                "read_9333_xau_snr_hpa_context", intraday, "SNR_HPA_CONTEXT",
+                "read_9333_xau_liquidity_levels_v2", intraday, "LIQUIDITY_LEVELS_V2",
                 (
                     "levels", "structure", "momentum", "source_bar_time",
                     "confirmed",
