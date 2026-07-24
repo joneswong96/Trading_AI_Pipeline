@@ -24,6 +24,7 @@ from project_a.numeric_state import (
     parse_numeric_event,
 )
 from project_a.evidence_bundle import approved_source_identities
+from project_a.case_contract import is_case_creation_event
 from project_a.section2_pipeline import OfflineSection2Pipeline, Section2PipelineError
 from project_a_analysis.schema import ensure_schema as ensure_analysis_schema
 from project_a_analysis.store import enqueue_analysis_trigger
@@ -530,17 +531,10 @@ class ProjectARawProducerAdapter:
         data = event.data
         age = observed_at - event.source_bar_time
         return (
-            data.get("producer_id") == "LIQ_V2"
-            and str(data.get("producer_revision")) == "9"
-            and event.event == "LIQ_TOUCH"
-            and data.get("confirmed") is True
-            and data.get("symbol") == "XAUUSD"
-            and data.get("feed") == "ICMARKETS"
-            and data.get("anchor_timeframe") == "5m"
+            is_case_creation_event(data)
             and data.get("freshness_status") == "FRESH"
             and data.get("level_freshness_status") == "FRESH"
             and data.get("market_price_freshness_status") == "FRESH"
-            and int(data.get("touch_count", 0)) >= 1
             and timedelta(0) <= age <= timedelta(minutes=15)
         )
 

@@ -13,6 +13,7 @@ from typing import Any, Mapping
 
 from contracts import PROJECT_A_GRADE_SCHEMA_V1, canonical_json, validate_contract
 from ingest.project_a.database import ProjectADatabase
+from project_a.case_contract import case_creation_rejection
 
 from .schema import ensure_schema
 
@@ -190,6 +191,11 @@ def enqueue_analysis_trigger(
     at = utc_z(recorded_at)
     if event_name not in {"LIQ_TOUCH", "RENKO_E1"}:
         return {"queued": False, "reason": "NOT_ANALYSIS_TRIGGER"}
+
+    if event_name == "LIQ_TOUCH":
+        rejection = case_creation_rejection(canonical_event)
+        if rejection is not None:
+            return {"queued": False, "reason": rejection}
 
     if event_name == "RENKO_E1":
         story = _active_story(conn, before_source_time=str(canonical_event["source_bar_time"]))

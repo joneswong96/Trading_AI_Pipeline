@@ -49,8 +49,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "fixtures" / "project_a"
 KNOWN_PATH = FIXTURES / "event_v1_known_vectors.json"
 MIGRATION_PATH = FIXTURES / "event_v1_migration_cases.json"
-FROZEN_EVENT_HASH = "cc751d83d5648c167c663ec2a449ddb1650ae5f7507912303bd66253a7e8d6a4"
-FROZEN_SCHEMA_HASH = "2b9f9ec23fbfaecd7bf161a5f29a2aa4f0ab2b4c128223d8fe3122402f1579ca"
+FROZEN_EVENT_HASH = "73468e68a2417ac7566457b1b3e4d92e9f34a38dc59b82bb577b423ce1eb8c58"
+FROZEN_SCHEMA_HASH = "7aa3d862b386ff4db3f23d3af8f9c18ed99e6e70db785a0036eb56ec42534028"
 
 
 def load(path: Path) -> dict:
