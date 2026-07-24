@@ -114,6 +114,15 @@ def test_partial_startup_failure_tears_down_started_children(tmp_path, monkeypat
 # ---------------------------------------------------------------------------
 # Deterministic reviewer (Part E)
 # ---------------------------------------------------------------------------
+def test_run_verdict_helper_detects_failed_capture_tick():
+    from project_a_canary.run import classify_tick
+    assert classify_tick({"status": "COMPLETED", "processed": 1}) is None
+    assert classify_tick(
+        {"ok": False, "status": "PENDING_CAPTURE", "failure_code": "CAPTURE_INTEGRITY_FAILURE"}
+    ) == "CANARY_CAPTURE_BLOCKED"
+    assert classify_tick({"ok": True, "status": None, "processed": 0}) == "CANARY_PIPELINE_BLOCKED"
+
+
 def test_reviewer_is_deterministic_non_actionable_and_no_network():
     reviewer = DeterministicCanaryReviewer()
     job = {"story_id": "story_" + "a" * 32, "analysis_id": "analysis_" + "b" * 32,

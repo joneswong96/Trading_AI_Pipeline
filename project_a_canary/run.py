@@ -48,6 +48,30 @@ def _post(url: str, payload: dict) -> dict:
     return {"http_status": resp.status_code, "json": resp.json()}
 
 
+def classify_tick(tick: dict) -> str | None:
+    """Return a blocked-verdict for a non-completed worker tick, else None.
+
+    A worker tick that captures/completes returns status COMPLETED. A capture
+    integrity failure surfaces as a status dict (not an exception), so the
+    verdict must inspect the dict — an ``ok`` tick that never completed is a
+    CANARY_CAPTURE_BLOCKED, not a proven slice.
+    """
+    if tick.get("status") == "COMPLETED":
+        return None
+    if tick.get("failure_code") in {"CAPTURE_INTEGRITY_FAILURE", "CAPTURE_LEASE_LOST"}:
+        return "CANARY_CAPTURE_BLOCKED"
+    return "CANARY_PIPELINE_BLOCKED"
+
+
+def _latest_job_failure(store, stage: str) -> dict | None:
+    for job in store.inspect_jobs():
+        if job["stage"] == stage and job["failure_code"]:
+            history = store.job_status_history(job["job_id"])
+            failed = [h for h in history if h["failure_code"]]
+            return failed[-1] if failed else {"failure_code": job["failure_code"]}
+    return None
+
+
 def run(*, git_head: str) -> dict:
     enforce_python_floor(component="project_a_canary.run")
     now = datetime.now(timezone.utc)
@@ -91,14 +115,24 @@ def run(*, git_head: str) -> dict:
         # D+E: real MCP capture + deterministic review -> Story State
         evidence["baseline_tick"] = _redact(worker.tick())
         story_id = cases[0]["story_id"]
-        evidence["baseline_story_state"] = _redact(store.latest_story_state(story_id))
         evidence["capability_status"] = store.capability_status()
+        blocked = classify_tick(evidence["baseline_tick"])
+        if blocked:
+            evidence["verdict"] = blocked
+            evidence["baseline_capture_failure"] = _latest_job_failure(store, "LIQ_BASELINE")
+            return evidence  # preserve failure evidence; teardown runs in finally
+        evidence["baseline_story_state"] = _redact(store.latest_story_state(story_id))
 
         # F: E1 incremental delta
         e1 = renko_e1_event(run_id=run_id, now=datetime.now(timezone.utc))
         evidence["e1_ingress"] = _post(ingress_url, e1)
         evidence["e1_projection"] = store.case_renko_projections(cases[0]["case_id"])
         evidence["e1_tick"] = _redact(worker.tick())
+        blocked = classify_tick(evidence["e1_tick"])
+        if blocked:
+            evidence["verdict"] = blocked
+            evidence["e1_capture_failure"] = _latest_job_failure(store, "E1_DELTA")
+            return evidence
         # replay identical E1
         evidence["e1_replay"] = _post(ingress_url, e1)
         evidence["e1_projection_after_replay"] = store.case_renko_projections(cases[0]["case_id"])
