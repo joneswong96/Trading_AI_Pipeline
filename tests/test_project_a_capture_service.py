@@ -213,8 +213,8 @@ def live_service(tmp_path):
 def test_frozen_plans_and_schema_are_exact():
     baseline = plan_for_stage("LIQ_BASELINE")
     delta = plan_for_stage("E1_DELTA")
-    assert (len(baseline.structured_reads), len(baseline.screenshots)) == (13, 5)
-    assert (len(delta.structured_reads), len(delta.screenshots)) == (7, 2)
+    assert (len(baseline.structured_reads), len(baseline.screenshots)) == (11, 5)
+    assert (len(delta.structured_reads), len(delta.screenshots)) == (5, 2)
     assert plan_sha256(baseline) == PLAN_SHA256S["LIQ_BASELINE"]
     assert plan_sha256(delta) == PLAN_SHA256S["E1_DELTA"]
     assert CAPTURE_INPUT_SCHEMA["additionalProperties"] is False
@@ -403,7 +403,7 @@ def test_target_url_rejects_non_exact_tradingview_authority(url):
     (lambda raw: raw.update(account_markers=[]), "ACCOUNT_MISMATCH"),
     (lambda raw: raw["charts"][0].update(symbol="OTHER:XAUUSD"), "SYMBOL_MISMATCH"),
     (lambda raw: raw["charts"][0].update(interval="99"), "TIMEFRAME_MISMATCH"),
-    (lambda raw: raw["charts"][0].update(chart_type=19), "CHART_TYPE_MISMATCH"),
+    (lambda raw: raw["charts"][0].update(chart_type=1), "CHART_TYPE_MISMATCH"),
     (lambda raw: raw["charts"][1]["current_bar"].update(time=(NOW - timedelta(hours=2)).timestamp()), "SOURCE_STALE"),
 ])
 def test_view_identity_mutations_fail_closed(mutation, code):
@@ -415,16 +415,16 @@ def test_view_identity_mutations_fail_closed(mutation, code):
         validate_view(view, target, raw, now=NOW)
 
 
-def test_intraday_one_minute_standard_bar_age_is_validated():
+def test_visual_context_only_volume_bar_age_does_not_claim_numeric_staleness():
     view = VIEWS["xau_intraday"]
     target = FakeBackend().targets[0]
     raw = raw_state("xau_intraday")
     raw["charts"][0]["current_bar"]["time"] = (NOW - timedelta(hours=2)).timestamp()
-    with pytest.raises(CaptureFailure, match="stale"):
-        validate_view(view, target, raw, now=NOW)
+    snapshot = validate_view(view, target, raw, now=NOW)
+    assert snapshot.charts[0]["chart_type_name"] == "volume_candles"
 
 
-def test_intraday_one_minute_future_time_fails_closed():
+def test_visual_context_only_volume_future_time_fails_closed():
     view = VIEWS["xau_intraday"]
     target = FakeBackend().targets[0]
     raw = raw_state("xau_intraday")
@@ -628,7 +628,7 @@ def test_baseline_capture_exact_manifest_audit_and_idempotent_replay(tmp_path):
     first = capture.capture(request())
     assert len(first.images) == 5
     reads = first.structured["structured_evidence"]["structured_read_results"]
-    assert len(reads) == 13
+    assert len(reads) == 11
     assert [item for item in reads if item["request_id"] == "read_9222_dxy_1m"] == [{
         "request_id": "read_9222_dxy_1m", "status": "UNAVAILABLE",
         "reason": "SOURCE_PORT_NOT_AUTHORIZED",
@@ -742,8 +742,7 @@ def test_e1_capture_is_bounded_delta(tmp_path):
     assert len(package.images) == 2
     assert {item["request_id"] for item in package.structured["structured_evidence"]["structured_read_results"]} == {
         "read_9333_xau_current", "read_9333_xau_closed_ohlc_5m",
-        "read_9333_xau_macd_1m", "read_9333_xau_macd_5m",
-        "read_9333_xau_expansion_context_1m", "read_9333_renko_5s",
+        "read_9333_xau_macd_5m", "read_9333_renko_5s",
         "read_9333_xau_5s_price_action",
     }
 
@@ -772,7 +771,7 @@ def test_preflight_compares_browser_state_without_mutation(tmp_path):
     assert len(result["views"]) == 5 and backend.screenshot_calls == 5
     identities = {item["role"]: item for item in result["views"]}
     assert identities["xau_intraday"]["chart_types"] == [
-        "standard_candles", "standard_candles",
+        "volume_candles", "standard_candles",
     ]
     assert identities["xau_htf"]["chart_types"] == [
         "volume_candles", "volume_candles", "volume_candles",

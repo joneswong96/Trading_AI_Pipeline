@@ -39,7 +39,7 @@ class CapturePlan:
 
 
 VIEWS = {
-    "xau_intraday": ViewPlan("xau_intraday", "cpPWuLlN", "XAUUSD", "ICMARKETS", ("1m", "5m"), ("standard_candles", "standard_candles")),
+    "xau_intraday": ViewPlan("xau_intraday", "cpPWuLlN", "XAUUSD", "ICMARKETS", ("1m", "5m"), ("volume_candles", "standard_candles")),
     "xau_30m_15m": ViewPlan("xau_30m_15m", "avpCVaw2", "XAUUSD", "ICMARKETS", ("15m", "30m"), ("standard_candles", "standard_candles")),
     "xau_htf": ViewPlan("xau_htf", "pNqcbOmu", "XAUUSD", "ICMARKETS", ("4H", "D", "W"), ("volume_candles", "volume_candles", "volume_candles")),
     "dxy_15m": ViewPlan("dxy_15m", "n9qjfufV", "DXY", "TVC", ("15m",), ("standard_candles",)),
@@ -49,16 +49,14 @@ VIEWS = {
 E1_READ_IDS = frozenset({
     "read_9333_xau_current",
     "read_9333_xau_closed_ohlc_5m",
-    "read_9333_xau_macd_1m",
     "read_9333_xau_macd_5m",
-    "read_9333_xau_expansion_context_1m",
     "read_9333_renko_5s",
     "read_9333_xau_5s_price_action",
 })
 E1_SCREENSHOT_IDS = frozenset({"screenshot_9333_xau_intraday", "screenshot_9333_renko"})
 PLAN_SHA256S = {
-    "LIQ_BASELINE": "c3320906d6e1039eb825407d3de58c35e02d88aa261988ce20b2d0802a1f47ea",
-    "E1_DELTA": "cde84133b28acaabc544f4ae40b18c7b7d0e5468fe28734816869e2ac4c4be13",
+    "LIQ_BASELINE": "57dbff7d8685faf736a628a657610df722bd9a7268eddabcc107555d70fbefb9",
+    "E1_DELTA": "a31d3ca83d29a681d2962a53ebd132f0f44d8095898b0883ecb823335a0eee63",
 }
 
 

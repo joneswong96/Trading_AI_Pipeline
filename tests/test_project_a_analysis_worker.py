@@ -306,6 +306,104 @@ def test_e1_intake_projects_to_case_and_runs_incremental_review(tmp_path):
     assert [call[0]["e1_count"] for call in provider.calls] == [0, 1, 2]
 
 
+def test_e1_three_update_chain_forms_single_case_story_parent_chain(tmp_path):
+    path, clock, ingest, store, capture, provider, worker = make_system(tmp_path)
+    assert ingest.receive(raw(liq())).accepted
+    assert worker.tick()["status"] == "COMPLETED"          # LIQ baseline completes first
+    for number in (1, 2, 3):
+        clock.value = datetime(2026, 7, 20, 1, 2, 20 + number, tzinfo=timezone.utc)
+        assert ingest.receive(raw(e1(number))).accepted
+        assert worker.tick()["processed"] == 1              # each E1 completes before the next arrives
+
+    baseline_call, *e1_calls = provider.calls
+    assert baseline_call[0]["stage"] == "LIQ_BASELINE"
+    assert [call[0]["stage"] for call in e1_calls] == ["E1_DELTA", "E1_DELTA", "E1_DELTA"]
+    # e1_count is exactly 1, 2, 3 and exactly three E1_DELTA jobs exist.
+    assert [call[0]["e1_count"] for call in e1_calls] == [1, 2, 3]
+    assert len([job for job in store.inspect_jobs() if job["stage"] == "E1_DELTA"]) == 3
+
+    # One continuous parent_analysis_id chain: baseline -> E1#1 -> E1#2 -> E1#3.
+    chain = [baseline_call, *e1_calls]
+    for child, parent in zip(chain[1:], chain):
+        assert child[0]["parent_analysis_id"] == parent[0]["analysis_id"]
+
+    # All jobs belong to the same Case and Story throughout. The case<->story map
+    # is 1:1, so a single shared story_id across baseline + every E1 proves one Case.
+    assert len({call[0]["story_id"] for call in chain}) == 1
+    assert len({call[0]["request_context"]["case_id"] for call in e1_calls}) == 1
+    shared_story = chain[0][0]["story_id"]
+    assert len(store.active_cases(at=clock.value)) == 1
+    assert store.active_cases(at=clock.value)[0]["story_id"] == shared_story
+
+    # The E1#3 request retains the complete prior analysis chain (nothing dropped)
+    # and carries no earlier screenshot bytes.
+    request = build_request_document(e1_calls[-1][0], e1_calls[-1][1])
+    priors = request["analyst_context"]["prior_analysis_summaries"]
+    assert [item["e1_count"] for item in priors] == [0, 1, 2]          # baseline + E1#1 + E1#2, in order
+    assert all(set(item) == {"analysis_id", "parent_analysis_id", "stage", "e1_count", "completed_at", "grade"}
+               for item in priors)                                     # grade summaries only, no image bytes
+    for call in e1_calls:
+        delta = build_request_document(call[0], call[1])
+        assert len(delta["image_manifest"]) == 2                       # bounded delta: exactly two screenshots
+        assert {item["evidence_id"] for item in delta["image_manifest"]} == {
+            "screenshot_9333_xau_intraday", "screenshot_9333_renko"}
+        assert len(call[1].images) == 2
+        read_ids = {item["request_id"]
+                    for item in delta["analyst_context"]["latest_delta_evidence"]["structured_read_results"]}
+        assert read_ids == {
+            "read_9333_xau_current", "read_9333_xau_closed_ohlc_5m", "read_9333_xau_macd_5m",
+            "read_9333_renko_5s", "read_9333_xau_5s_price_action"}   # no unsupported 1m numeric reads
+
+    # Retry of the same E1 event does not count; a distinct E1 with identical
+    # evidence still counts.
+    clock.value = datetime(2026, 7, 20, 1, 2, 30, tzinfo=timezone.utc)
+    assert ingest.receive(raw(e1(3))).deduped is True
+    assert worker.tick()["processed"] == 0
+    assert len([call for call in provider.calls if call[0]["stage"] == "E1_DELTA"]) == 3
+
+    distinct_identical = e1(3)
+    distinct_identical["event_id"] = "fixture-renko-e1-3-distinct"
+    distinct_identical["cycle_id"] = "fixture-cycle-3-distinct"        # new identity, identical evidence
+    clock.value = datetime(2026, 7, 20, 1, 2, 31, tzinfo=timezone.utc)
+    assert ingest.receive(raw(distinct_identical)).accepted
+    assert worker.tick()["processed"] == 1
+    fourth = provider.calls[-1]
+    assert fourth[0]["stage"] == "E1_DELTA" and fourth[0]["e1_count"] == 4
+    assert fourth[0]["parent_analysis_id"] == e1_calls[-1][0]["analysis_id"]
+    assert len([job for job in store.inspect_jobs() if job["stage"] == "E1_DELTA"]) == 4
+
+
+def test_concurrent_cases_do_not_leak_story_memory(tmp_path):
+    path, clock, ingest, store, capture, provider, worker = make_system(tmp_path)
+    first = liq()
+    other = deepcopy(first)
+    other.update(event_id="fixture-liq-second-level", source_bar_time="2026-07-20T01:02:02Z")
+    other["source_creation_identity"] = {**other["source_creation_identity"], "source_sequence": 21}
+    assert ingest.receive(raw(first)).accepted
+    assert ingest.receive(raw(other)).accepted
+    assert worker.tick()["status"] == "COMPLETED"
+    assert worker.tick()["status"] == "COMPLETED"          # both baselines materialise
+    assert len(store.active_cases(at=clock.value)) == 2
+
+    clock.value = datetime(2026, 7, 20, 1, 2, 25, tzinfo=timezone.utc)
+    assert ingest.receive(raw(e1(1))).accepted             # one observation projects to both Cases
+    assert worker.tick()["processed"] == 1
+    assert worker.tick()["processed"] == 1
+
+    e1_calls = [call for call in provider.calls if call[0]["stage"] == "E1_DELTA"]
+    assert len(e1_calls) == 2
+    requests = [build_request_document(call[0], call[1]) for call in e1_calls]
+    # Distinct Case/Story per projection; neither leaks the other's memory.
+    assert requests[0]["story_id"] != requests[1]["story_id"]
+    assert {call[0]["request_context"]["case_id"] for call in e1_calls} == {
+        e1_calls[0][0]["request_context"]["case_id"], e1_calls[1][0]["request_context"]["case_id"]}
+    priors = [request["analyst_context"]["prior_analysis_summaries"] for request in requests]
+    assert all(len(item) == 1 for item in priors)          # each sees only its own baseline
+    assert priors[0][0]["analysis_id"] != priors[1][0]["analysis_id"]
+    assert requests[0]["analyst_context"]["baseline_analysis_id"] == priors[0][0]["analysis_id"]
+    assert requests[1]["analyst_context"]["baseline_analysis_id"] == priors[1][0]["analysis_id"]
+
+
 def test_e1_before_liq_is_quarantined_without_story_or_provider(tmp_path):
     path, clock, ingest, store, capture, provider, worker = make_system(tmp_path)
     clock.value = datetime(2026, 7, 20, 1, 2, 20, tzinfo=timezone.utc)

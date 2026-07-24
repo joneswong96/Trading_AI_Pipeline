@@ -79,8 +79,16 @@ Jones. Only `ENTERED` and `SKIPPED` close a Story/Case; every transition is
 append-only and auditable.
 
 E1 bounded delta evidence contains price relative to the immutable LIQ level,
-Renko state, 5-second price action, confirmed closed-bar MACD 1m/5m, and EXP
-1m. It carries the complete compact Case analysis chain (explicit 128-analysis
-safety bound; no arbitrary last-six truncation). EXP, MACD, DXY, HTF, and
-structure remain read-only evidence. `LIQ_TOUCH` remains the sole alert, wake,
-and Case trigger.
+Renko state, 5-second price action, and confirmed closed-bar MACD 5m. It carries
+the complete compact Case analysis chain (explicit 128-analysis safety bound; no
+arbitrary last-six truncation). EXP, MACD, DXY, HTF, and structure remain
+read-only evidence. `LIQ_TOUCH` remains the sole alert, wake, and Case trigger.
+
+Confirmed closed-bar **MACD 1m** and **EXP 1m** are approved future E1 evidence
+that is not yet wired: the approved production `xau_intraday` layout keeps the
+1m pane as `volume_candles` (visual-context-only), and the read-only capture
+architecture never derives numeric authority from a volume pane, so no numeric
+1m read is obtainable from it. These two reads are recorded as
+`PENDING_DEDICATED_1M_NUMERIC_SOURCE` (see
+[PENDING_1M_NUMERIC_SOURCE_V1](PENDING_1M_NUMERIC_SOURCE_V1.md)); they remain
+required evidence, not deleted requirements.

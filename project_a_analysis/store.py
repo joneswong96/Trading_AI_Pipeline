@@ -146,8 +146,7 @@ def _e1_delta_evidence_request(conn: sqlite3.Connection, story_id: str) -> dict[
     baseline = json.loads(row["request_context_json"])["capture"]["accepted_request"]
     read_ids = {
         "read_9333_xau_current", "read_9333_xau_closed_ohlc_5m",
-        "read_9333_xau_macd_1m", "read_9333_xau_macd_5m",
-        "read_9333_xau_expansion_context_1m", "read_9333_renko_5s",
+        "read_9333_xau_macd_5m", "read_9333_renko_5s",
         "read_9333_xau_5s_price_action",
     }
     screenshot_ids = {"screenshot_9333_xau_intraday", "screenshot_9333_renko"}

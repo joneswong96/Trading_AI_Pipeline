@@ -348,7 +348,7 @@ FULL_CAPTURE_SCREENSHOT_ROLES = (
     "xau_intraday", "xau_30m_15m", "xau_htf", "dxy_15m", "renko",
 )
 SOURCE_AUTHORITY = {
-    "xau_intraday": (9333, "cpPWuLlN", "XAUUSD", "ICMARKETS", ("1m", "5m"), ("standard_candles", "standard_candles")),
+    "xau_intraday": (9333, "cpPWuLlN", "XAUUSD", "ICMARKETS", ("1m", "5m"), ("volume_candles", "standard_candles")),
     "xau_30m_15m": (9333, "avpCVaw2", "XAUUSD", "ICMARKETS", ("15m", "30m"), ("standard_candles", "standard_candles")),
     "xau_htf": (9333, "pNqcbOmu", "XAUUSD", "ICMARKETS", ("4H", "D", "W"), ("volume_candles", "volume_candles", "volume_candles")),
     "dxy_15m": (9333, "n9qjfufV", "DXY", "TVC", ("15m",), ("standard_candles",)),
@@ -438,12 +438,6 @@ class Port9333RequestAdapter:
                 indicator_parameters=STANDARD_MACD,
             ),
             StructuredReadRequest(
-                "read_9333_xau_macd_1m", intraday, "STANDARD_MACD",
-                ("macd", "signal", "histogram", "previous_histogram", "source_bar_time", "confirmed"),
-                ("1m",), closed_bars_only=True,
-                indicator_parameters=STANDARD_MACD,
-            ),
-            StructuredReadRequest(
                 "read_9333_xau_closed_ohlc_15m_30m", xau_30m_15m, "CLOSED_OHLC",
                 ("open", "high", "low", "close", "source_bar_time", "confirmed"),
                 ("15m", "30m"), closed_bars_only=True,
@@ -462,15 +456,6 @@ class Port9333RequestAdapter:
                     "opposing_bars", "source_bar_time", "confirmed",
                 ),
                 ("5m",), closed_bars_only=True,
-            ),
-            StructuredReadRequest(
-                "read_9333_xau_expansion_context_1m", intraday, "EXPANSION_CONTEXT",
-                (
-                    "direction", "start_price", "market_price", "displacement",
-                    "atr", "atr_multiple", "path_efficiency", "body_quality",
-                    "opposing_bars", "source_bar_time", "confirmed",
-                ),
-                ("1m",), closed_bars_only=True,
             ),
             StructuredReadRequest(
                 "read_9333_xau_snr_hpa_context", intraday, "SNR_HPA_CONTEXT",
