@@ -60,7 +60,7 @@ def test_no_second_snr_study_or_read_and_exact_identity():
     capture_src = (ROOT / "project_a_capture_service" / "capture.py").read_text(encoding="utf-8")
     assert 'kind == "LIQUIDITY_LEVELS_V2"' in capture_src
     assert 'SNR_HPA_CONTEXT' not in capture_src
-    assert r'_study(chart, r"Liquidity Levels V2")' in capture_src  # exact identity, not a family regex
+    assert r'_study(chart, r"^Liquidity Levels V2\b")' in capture_src  # exact identity, not a family regex
 
 
 def test_snr_and_liquidity_levels_v2_are_not_double_counted():
@@ -89,9 +89,9 @@ def test_active_liq_baseline_plan_has_ll2_and_no_snr_regex_read(tmp_path):
 
 
 def test_capture_plan_version_and_hashes_migrated():
-    assert CAPTURE_PLAN_VERSION == "project_a.capture_plan/1.4"
+    assert CAPTURE_PLAN_VERSION == "project_a.capture_plan/1.5"
     validate_frozen_plans()  # raises if the frozen hashes do not match the migrated plan
-    assert PLAN_SHA256S["LIQ_BASELINE"] == "0dcced2ee2937d946dcb30a195f7c1150f4dcb821b112ccd22a34f5c44689fc0"
+    assert PLAN_SHA256S["LIQ_BASELINE"] == "1c8d90fd8e163147abd04faca746eb3959a88b39e675b81231d77f9d2ba1c10b"
 
 
 def test_active_surface_rejects_hpa_and_independent_snr():
@@ -106,5 +106,5 @@ def test_active_surface_rejects_hpa_and_independent_snr():
 def test_real_adapter_to_capture_boundary_valid_after_migration(tmp_path):
     args = build_capture_arguments(_baseline_job(tmp_path))
     request = CaptureToolRequest.model_validate(args)  # boundary still valid post-migration
-    assert request.required_capture_plan_version == "project_a.capture_plan/1.4"
+    assert request.required_capture_plan_version == "project_a.capture_plan/1.5"
     assert LL2_READ in {r["request_id"] for r in args_reads(tmp_path)}

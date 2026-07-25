@@ -55,10 +55,13 @@ E1_READ_IDS = frozenset({
 })
 E1_SCREENSHOT_IDS = frozenset({"screenshot_9333_xau_intraday", "screenshot_9333_renko"})
 # Frozen plan hashes are pinned per CAPTURE_PLAN_VERSION. The 1.4 migration
-# renamed the legacy SNR read to the explicit Liquidity Levels V2 read, changing
-# the LIQ_BASELINE plan; E1_DELTA is unaffected (the read is baseline-only).
+# renamed the legacy SNR read to the explicit Liquidity Levels V2 read; the 1.5
+# migration replaced its failed plot-value extraction with event-authority facts
+# plus chart-presence confirmation, again changing only the LIQ_BASELINE plan.
+# E1_DELTA is unaffected (the read is baseline-only). Historical hashes:
+#   1.3 LIQ_BASELINE 57dbff7d…  1.4 LIQ_BASELINE 0dcced2e…  (inspection only)
 PLAN_SHA256S = {
-    "LIQ_BASELINE": "0dcced2ee2937d946dcb30a195f7c1150f4dcb821b112ccd22a34f5c44689fc0",
+    "LIQ_BASELINE": "1c8d90fd8e163147abd04faca746eb3959a88b39e675b81231d77f9d2ba1c10b",
     "E1_DELTA": "a31d3ca83d29a681d2962a53ebd132f0f44d8095898b0883ecb823335a0eee63",
 }
 

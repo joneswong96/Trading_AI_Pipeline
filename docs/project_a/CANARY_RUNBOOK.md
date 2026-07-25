@@ -102,3 +102,26 @@ Never copy canary DB rows into a production/runtime database.
   line/box level values, or redefine what the LIQUIDITY_LEVELS_V2 read extracts
   (e.g., level context from the immutable LIQ_V2 event rather than the drawing
   study). Do not weaken the read or alter TradingView to obtain green.
+- **5B-R4 event-authority capture (current authority — supersedes the plot-value
+  read):** the Liquidity Levels V2 study exposes no plot series, so the capture no
+  longer extracts numeric plot values from it. Under capture plan version
+  `project_a.capture_plan/1.5` the LIQUIDITY_LEVELS_V2 read produces one evidence
+  object with two provenance components: **event_facts** (authoritative numeric
+  touched-level facts — level_price/id/version/side/touch/producer/event_time —
+  sourced from the immutable LIQ_V2 canonical event, provenance
+  `IMMUTABLE_LIQ_V2_CANONICAL_EVENT`, marked TOUCHED_LEVEL_ONLY not a complete level
+  map) and **chart_confirmation** (exact-identity study presence on the 5m
+  standard pane + bound screenshot/view identity, `PRESENCE_AND_SCREENSHOT_ONLY`).
+  These are two provenance components of one authority, never two votes. Empty
+  plots / None closed no longer fail; missing/ambiguous/wrong study identity still
+  fails closed. New LIQ_BASELINE hash `1c8d90fd…` (E1_DELTA unchanged). Guarded by
+  `tests/test_project_a_liquidity_levels_v2_event_authority.py` (8) +
+  `tests/test_project_a_ontology_liquidity_levels_v2.py`.
+- **5B-R4 remaining live blocker (environment, not code/ontology):** the fresh
+  canary now fails earlier at view validation — `SOURCE_STALE: cpPWuLlN/5m bar is
+  stale`. A read-only bar-age check shows the live 9333 XAU intraday 5m and 1m
+  current bars are ~24,800 s (~6.9 h) old — the intraday chart is frozen. The
+  capture correctly fails closed on stale data. Next gate (human/environment, not
+  tooling): refresh/repair the live 9333 intraday tab (or wait for the market
+  session) so the 5m/1m bars are fresh, then re-run `python -m project_a_canary.run`.
+  The event-authority design is verified against fresh-bar fixtures.

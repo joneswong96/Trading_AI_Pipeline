@@ -460,8 +460,7 @@ class Port9333RequestAdapter:
             StructuredReadRequest(
                 "read_9333_xau_liquidity_levels_v2", intraday, "LIQUIDITY_LEVELS_V2",
                 (
-                    "levels", "structure", "momentum", "source_bar_time",
-                    "confirmed",
+                    "event_facts", "chart_confirmation", "confirmed",
                 ),
                 ("5m",), closed_bars_only=True,
             ),

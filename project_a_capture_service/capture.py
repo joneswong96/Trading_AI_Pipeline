@@ -362,21 +362,46 @@ def _fields_for(
             fields["source_bar_time"][tf] = _source_time(bar)
         fields["confirmed"] = True
     elif kind == "LIQUIDITY_LEVELS_V2":
-        # SNR is Liquidity Levels V2 — one concept, one evidence authority. Match
-        # the exact approved Liquidity Levels V2 study identity, not a broad
-        # support/resistance family.
-        levels, structure, momentum, times = {}, {}, {}, {}
+        # SNR = Liquidity Levels V2: one authority, two provenance components. The
+        # TradingView Liquidity Levels V2 study draws lines/boxes and exposes no
+        # plot series, so we NEVER extract numeric plot values from it. Instead:
+        #   1. event_facts = authoritative numeric touched-level facts from the
+        #      immutable LIQ_V2 canonical event / durable Case (the numeric source);
+        #   2. chart_confirmation = exact-study presence attestation on the approved
+        #      5m standard-candles pane + bound screenshot/view identity (visual
+        #      provenance only, no numeric extraction).
+        # These are two provenance components of one authority, never two votes.
+        chart_confirmation: dict[str, Any] = {}
         for tf, chart in charts.items():
-            liquidity = _study(chart, r"Liquidity Levels V2")
-            values = _plot_values(liquidity, "closed")
-            bar = _bar(chart, "closed_bar")
-            previous = _bar(chart, "previous_closed_bar")
-            levels[tf] = values
-            structure[tf] = "UP" if bar["close"] >= previous["close"] else "DOWN"
-            momentum[tf] = bar["close"] - previous["close"]
-            times[tf] = _source_time(bar)
-        fields = {"levels": levels, "structure": structure, "momentum": momentum,
-                  "source_bar_time": times, "confirmed": True}
+            study = _study(chart, r"^Liquidity Levels V2\b")  # exact identity; fails closed if missing/ambiguous
+            chart_confirmation[tf] = {
+                "study_identity": study.get("description"),
+                "study_present": True,
+                "timeframe": tf,
+                "chart_type": chart.get("chart_type_name"),
+                "layout_id": view.target.layout_id,
+                "target_id": view.target.target_id,
+                "url": view.target.url,
+                "symbol": f"{view.plan.feed}:{view.plan.symbol}",
+                "feed": view.plan.feed,
+                "screenshot_evidence_id": "screenshot_9333_xau_intraday",
+                "source_bar_time": _source_time(_bar(chart, "closed_bar")),
+                "extraction": "PRESENCE_AND_SCREENSHOT_ONLY",
+            }
+        event_facts = {
+            "level_price": liquidity_event_facts["level_price"],
+            "level_id": liquidity_event_facts["level_id"],
+            "level_version": liquidity_event_facts["level_version"],
+            "side": liquidity_event_facts["side"],
+            "touch_count": liquidity_event_facts["touch_count"],
+            "event_time": liquidity_event_facts["source_bar_time"],
+            "producer_id": liquidity_event_facts["producer_id"],
+            "producer_revision": liquidity_event_facts["producer_revision"],
+            "provenance": "IMMUTABLE_LIQ_V2_CANONICAL_EVENT",
+            "authority": "TOUCHED_LEVEL_ONLY_NOT_A_COMPLETE_LEVEL_MAP",
+        }
+        fields = {"event_facts": event_facts, "chart_confirmation": chart_confirmation,
+                  "confirmed": True}
     elif kind == "DXY_CONTEXT":
         chart = charts[timeframes[0]]
         current = _bar(chart, "current_bar")
