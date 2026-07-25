@@ -1,3 +1,5 @@
+> **LEGACY / NON-AUTHORITATIVE / NOT FOR CURRENT RUNTIME.** This document predates the 5B-R5 ontology retirement and describes the superseded Project A Session-2/3 SNR/HPA wire model. The current runtime is the durable Case/Renko pipeline where SNR = Liquidity Levels V2 and HPA is removed. Retained for historical inspection only.
+
 # Project A single-LIQ materialization approval
 
 Status: **APPROVED_FOR_CONTROLLED_MATERIALIZATION**

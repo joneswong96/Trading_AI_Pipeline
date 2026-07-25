@@ -13,17 +13,7 @@ from referencing import Registry, Resource
 
 from jsonschema import Draft202012Validator, FormatChecker
 
-from .registry import (
-    AI_VERDICT_SCHEMA_V1,
-    PROJECT_A_GRADE_SCHEMA_V1,
-    ANALYSIS_REQUEST_SCHEMA_V1,
-    EVENT_SCHEMA_V0_2,
-    PROJECT_A_CANONICAL_EVENT_V1,
-    PROJECT_A_WIRE_EVENT_V1,
-    SCHEMA_FILES,
-    THESIS_SCHEMA_V1,
-    schema_path,
-)
+from .registry import PROJECT_A_GRADE_SCHEMA_V1, SCHEMA_FILES, schema_path
 
 MAX_DOCUMENT_BYTES = 262_144
 MAX_CANONICAL_SIGNIFICANT_DIGITS = 64
@@ -175,99 +165,12 @@ def validate_contract(contract: str, document: dict) -> dict:
         raise ContractError(f"schema_{err.validator}", err.message, path)
 
     _reject_sensitive_values(document)
-    if contract == EVENT_SCHEMA_V0_2:
-        _validate_event(document)
-    elif contract in {PROJECT_A_WIRE_EVENT_V1, PROJECT_A_CANONICAL_EVENT_V1}:
-        # Family-specific semantic validation lives in contracts.event_v1 to
-        # keep the frozen Event 0.2 path unchanged and independently callable.
-        pass
-    elif contract == ANALYSIS_REQUEST_SCHEMA_V1:
-        _validate_request(document)
-    elif contract == AI_VERDICT_SCHEMA_V1:
-        _validate_verdict(document)
-    elif contract == PROJECT_A_GRADE_SCHEMA_V1:
-        pass
-    elif contract == THESIS_SCHEMA_V1:
-        _validate_thesis(document)
-    else:
+    # The current runtime validates only the Project A Grade contract. The
+    # Session-2/3 wire / analysis-request / verdict / thesis contracts and their
+    # legacy SNR/wire semantic validators were retired in the 5B-R5 ontology retirement.
+    if contract != PROJECT_A_GRADE_SCHEMA_V1:
         raise ContractError("unsupported_contract", contract)
     return document
-
-
-def _utc(value: str, field: str) -> datetime:
-    if not value.endswith("Z"):
-        raise ContractError("timezone_not_utc", "timestamp must end in Z", f"$.{field}")
-    try:
-        return datetime.fromisoformat(value[:-1] + "+00:00").astimezone(timezone.utc)
-    except ValueError as exc:
-        raise ContractError("timestamp_invalid", str(exc), f"$.{field}") from exc
-
-
-def _validate_event(doc: dict) -> None:
-    occurred = _utc(doc["occurred_at"], "occurred_at")
-    received = _utc(doc["received_at"], "received_at")
-    if received < occurred:
-        raise ContractError("received_before_occurred", "received_at precedes occurred_at")
-    if doc["event_class"] == "ANALYSIS_READY":
-        for field in ("setup_id", "hypothesis", "path"):
-            if doc.get(field) is None:
-                raise ContractError(f"analysis_ready_{field}_required", f"{field} is required")
-    if doc["disposition"]["status"] == "ACCEPTED" and doc["event_class"] == "LIFECYCLE":
-        raise ContractError("lifecycle_disposition", "lifecycle events cannot be ACCEPTED alerts")
-
-
-def _validate_request(doc: dict) -> None:
-    created = _utc(doc["created_at"], "created_at")
-    expires = _utc(doc["expires_at"], "expires_at")
-    if expires <= created:
-        raise ContractError("request_not_future", "expires_at must follow created_at")
-    if doc["snr"]["low"] > doc["snr"]["high"]:
-        raise ContractError("snr_bounds", "snr.low must be <= snr.high")
-    if doc["spread_points"] > doc["risk"]["max_spread_points"]:
-        raise ContractError("spread_gate", "spread exceeds the pinned maximum")
-    _validate_trade_geometry(doc["hypothesis"], doc["entry_candidate"],
-                             doc["sl_candidate"], doc["tp_candidate"])
-
-
-def _validate_verdict(doc: dict) -> None:
-    _utc(doc["generated_at"], "generated_at")
-    if doc.get("valid_until") is not None:
-        _utc(doc["valid_until"], "valid_until")
-    if doc["verdict"] in {"APPROVE", "MODIFY"}:
-        if not all(doc["hard_gates"].values()):
-            raise ContractError("hard_gate_failed", "actionable verdict requires every hard gate")
-        _validate_trade_geometry(doc["hypothesis"], doc["entry"], doc["sl"], doc["tp"])
-        if doc["valid_until"] is None:
-            raise ContractError("valid_until_required", "actionable verdict requires valid_until")
-    elif any(doc.get(key) is not None for key in ("entry", "sl", "tp")):
-        raise ContractError("non_actionable_prices", "REJECT/EXPIRED must not contain order prices")
-
-
-def _validate_thesis(doc: dict) -> None:
-    _utc(doc["created_at"], "created_at")
-    if doc.get("valid_until") is not None:
-        _utc(doc["valid_until"], "valid_until")
-    actionable = doc["decision"] in {"APPROVE", "MODIFY"}
-    if actionable:
-        if doc["state"] not in {"ARMED", "IN_TRADE"}:
-            raise ContractError("thesis_state", "actionable thesis must be ARMED or IN_TRADE")
-        _validate_trade_geometry(doc["direction"], doc["entry"], doc["sl"], doc["tp"])
-        if doc["valid_until"] is None:
-            raise ContractError("valid_until_required", "actionable thesis requires valid_until")
-    elif any(doc.get(key) is not None for key in ("entry", "sl", "tp")):
-        raise ContractError("non_actionable_prices", "non-actionable thesis must not contain prices")
-
-
-def _validate_trade_geometry(direction: str, entry: Any, sl: Any, tp: Any) -> None:
-    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
-               for v in (entry, sl, tp)):
-        raise ContractError("trade_prices_required", "entry, sl, and tp must be finite numbers")
-    if direction == "LONG" and not (sl < entry < tp):
-        raise ContractError("trade_geometry", "LONG requires sl < entry < tp")
-    if direction == "SHORT" and not (tp < entry < sl):
-        raise ContractError("trade_geometry", "SHORT requires tp < entry < sl")
-    if not math.isclose(abs(tp - entry), abs(entry - sl), abs_tol=1e-9):
-        raise ContractError("rr_not_one_to_one", "TP distance must equal SL distance")
 
 
 def _reject_sensitive_values(value: Any, path: str = "$") -> None:

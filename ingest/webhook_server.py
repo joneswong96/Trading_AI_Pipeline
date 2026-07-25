@@ -22,7 +22,6 @@ from ingest.parser import parse
 from ingest import trigger
 from ingest import wake_queue
 from ingest.thesis_store import ThesisStore
-from ingest.project_a.api import router as project_a_router
 from ingest.project_a.config import ProjectAConfig
 from ingest.project_a.raw_producer_adapter import (
     ProjectARawProducerAdapter,
@@ -42,7 +41,6 @@ WAKE_LOG = ROOT / "storage" / "wake_log.jsonl"
 WAKE_TEXT = "✅ 夠料喇，撳 /analyze"
 
 app = FastAPI(title="trading-auto ingest", version="phase1")
-app.include_router(project_a_router)
 _alog = AlertLog()
 _thesis = ThesisStore()
 _raw_producer_adapter: ProjectARawProducerAdapter | None = None
