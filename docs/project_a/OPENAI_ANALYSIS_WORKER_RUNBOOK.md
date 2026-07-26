@@ -5,14 +5,21 @@
 > as historical procedures; they are not active Project A startup paths. Do not
 > start port 8000, enable a provider, or send any external output under this
 > remediation. See [CURRENT_AUTHORITY](CURRENT_AUTHORITY.md).
+>
+> **Phase 1A database boundary:** all worker/CLI examples use the future
+> dedicated `storage/project_a_case.db`. They are plan-only until separate
+> runtime approval; `storage/project_a.db` is historical pre-Case evidence and
+> is rejected by current Case entry points.
 
 This slice is XAUUSD-only, `SHADOW`, `MT5_DEMO`, notify/write-disabled,
-broker-disabled, and order-disabled. The worker consumes the same SQLite
-database as `/alert`. It never automates ChatGPT or a Codex browser task.
+broker-disabled, and order-disabled. The future worker consumes the dedicated
+Case V1 SQLite database, never the legacy alert database. It never automates
+ChatGPT or a Codex browser task.
 
-## Runtime flow
+## Future runtime flow
 
-`POST /alert` commits the canonical event, story/job identity, immutable audit
+No active Case ingress exists. If separately approved in the future, a Case-only
+ingress may commit the canonical event, story/job identity, immutable audit
 record, and `PENDING_CAPTURE` status in one transaction. The worker invokes one
 configured loopback MCP tool; it does not poll a prebuilt evidence inbox. Set:
 
@@ -40,7 +47,7 @@ Set the common database path without printing secrets:
 ```powershell
 $runtime='C:\Users\jones.w\TradingSys\trading-auto'
 Set-Location $runtime
-$env:PROJECT_A_DB='C:\Users\jones.w\TradingSys\trading-auto\storage\project_a.db'
+$env:PROJECT_A_DB='C:\Users\jones.w\TradingSys\trading-auto\storage\project_a_case.db'
 ```
 
 The port-8000 webhook is quarantined M0 and must **not** be started for Project

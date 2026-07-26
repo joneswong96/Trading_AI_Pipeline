@@ -15,7 +15,9 @@ analysis/prompt/configuration, notifications, or outputs through Project A.
 
 Active topology: capture service `127.0.0.1:8765`, approved Chrome CDP 9333,
 optional supplemental 9222 only when expressly planned, 4999 test-only,
-`storage/project_a.db` with managed `project_a_case_*` schema. Provider,
+`storage/project_a_case.db` with managed `project_a_case_*` schema.
+`storage/project_a.db` is historical pre-Case read-only evidence and must never
+receive Case schema or Case writes. Provider,
 Telegram, Notion, writers, MT5, broker, and orders are disabled.
 
 Never claim Integrated, Validated, Operating, or `VERTICAL_SLICE_PROVEN`

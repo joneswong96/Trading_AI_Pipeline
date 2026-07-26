@@ -40,8 +40,10 @@ Do not treat `analyze/`, `scheduler/`, legacy `ingest/parser.py`,
 - Capture service: loopback `127.0.0.1:8765`; approved production CDP: 9333.
   Port 9222 is supplemental-only if a future plan expressly selects it. Port
   4999 is test/acceptance only.
-- Default Case DB: `storage/project_a.db`; it must carry the managed
-  `project_a_case_*` schema. Never modify a live DB for diagnosis.
+- Default Case DB: `storage/project_a_case.db`; it must carry the managed
+  `project_a_case_*` schema. `storage/project_a.db` is historical pre-Case,
+  read-only evidence: never initialize, migrate, or write Case data to it.
+  Never modify a live DB for diagnosis.
 - No claim of Integrated, Validated, Operating, or `VERTICAL_SLICE_PROVEN`
   without fresh runtime evidence.
 - Run no provider, output, broker, notification, TradingView mutation, or

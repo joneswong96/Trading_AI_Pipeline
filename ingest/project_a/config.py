@@ -5,7 +5,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from capture.base import ROOT
+from project_a.case_database import ACTIVE_CASE_DATABASE, require_case_database
 
 
 def _integer(name: str, default: int, *, minimum: int) -> int:
@@ -53,6 +53,12 @@ class ProjectAConfig:
     live_execution: bool = False
     order_placement: bool = False
 
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "database_path",
+            require_case_database(self.database_path, surface="ProjectAConfig"),
+        )
+
     @classmethod
     def from_env(cls) -> "ProjectAConfig":
         # 4999 is intentionally absent: it is the Session 3 TradingView CDP route.
@@ -60,7 +66,7 @@ class ProjectAConfig:
         port_default = _integer("PORT", 8000, minimum=1)
         return cls(
             database_path=Path(os.getenv(
-                "PROJECT_A_DB", str(ROOT / "storage" / "project_a.db"))),
+                "PROJECT_A_DB", str(ACTIVE_CASE_DATABASE))),
             ingest_host=os.getenv("PROJECT_A_INGEST_HOST", "0.0.0.0"),
             ingest_port=_integer("PROJECT_A_INGEST_PORT", port_default, minimum=1),
             v1_ingest_enabled=_boolean("PROJECT_A_V1_INGEST_ENABLED", False),

@@ -6,8 +6,7 @@ import json
 import os
 from datetime import datetime, timezone
 
-from capture.base import ROOT
-
+from project_a.case_database import ACTIVE_CASE_DATABASE, require_case_database
 from project_a.runtime import enforce_python_floor
 
 from .provider import request_manifest_sha256
@@ -16,7 +15,7 @@ from .store import AnalysisStore
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=os.getenv("PROJECT_A_DB", str(ROOT / "storage" / "project_a.db")))
+    parser.add_argument("--db", default=os.getenv("PROJECT_A_DB", str(ACTIVE_CASE_DATABASE)))
     commands = parser.add_subparsers(dest="command", required=True)
     jobs = commands.add_parser("jobs")
     jobs.add_argument("--status", choices=(
@@ -36,6 +35,7 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     enforce_python_floor(component="project_a_analysis.cli")
     args = _parser().parse_args(argv)
+    args.db = str(require_case_database(args.db, surface="project_a_analysis.cli"))
     store = AnalysisStore(args.db)
     if args.command == "jobs":
         value = store.inspect_jobs(args.status)

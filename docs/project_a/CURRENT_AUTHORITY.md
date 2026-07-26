@@ -26,14 +26,19 @@ forbidden; the active capture-plan guard fails closed if they return.
 | Capture | `project_a_capture_service`, loopback `127.0.0.1:8765`, fixed plan `project_a.capture_plan/1.5` |
 | Browser evidence | Chrome CDP `9333`; `9222` may be supplemental only when an approved plan selects it; `4999` is test/acceptance only |
 | Worker | `python -m project_a_analysis.worker --db <Project A DB>` |
-| Database | `storage/project_a.db` by default; opening the real `AnalysisStore` must create managed `project_a_case_*` schema |
-| Console | `python -m project_a_analysis.console --db <Project A DB> <command>`; local read-only operator view |
+| Case V1 database | `storage/project_a_case.db` only; opening the approved dedicated Case DB through current `AnalysisStore` creates managed `project_a_case_*` schema |
+| Historical database | `storage/project_a.db` is **HISTORICAL / PRE-CASE / READ-ONLY EVIDENCE**. It is not Case V1 authority and must never receive Case schema or Case writes. |
+| Console | `python -m project_a_analysis.console --db <Project A Case DB> <command>`; local read-only operator view |
 | Outputs | Provider, Telegram, Notion runtime output, writers, MT5, broker, and orders are disabled |
 
 Port 8000 (`python -m ingest.webhook_server`) is **quarantined legacy M0**, not
 an active Project A component. It must not be started or used by Project A.
 The current code has no replacement active HTTP ingress; that is an explicit
 topology limitation, not a claim of operation.
+
+Case worker, Console, CLI, and current raw-ingest configuration fail closed if
+pointed at the historical DB. They accept only the exact dedicated production
+path or an explicitly supplied OS-temporary path for isolated tests.
 
 ## M0 boundary
 
@@ -50,3 +55,6 @@ No Integrated, Validated, Operating, or `VERTICAL_SLICE_PROVEN` claim is valid.
 The next evidence gate is a fresh, read-only plan-1.5 capture with a fresh live
 source, followed by durable Case/Console evidence. It is not authorised by this
 document.
+
+The future dedicated-DB initialization procedure is plan-only in
+[`CASE_V1_DATABASE_INITIALIZATION_PLAN.md`](CASE_V1_DATABASE_INITIALIZATION_PLAN.md).

@@ -13,7 +13,7 @@ and deterministic reviewer are unreachable in ordinary runtime mode.
 - loopback `127.0.0.1` only; dynamically verified free high ports;
 - refuses ports `8000, 8765, 4999, 9222, 9333, 4040` (live webhook / live capture /
   legacy CDP / production 9222 / production 9333 / ngrok inspector);
-- refuses any path resolving to `storage/` (live `project_a.db`,
+- refuses any path resolving to `storage/` (active `project_a_case.db`, historical `project_a.db`,
   `project_a_capture_service.db`, `trading.db`, `project_a_capture_evidence`);
 - fresh canary DB, fresh capture-service DB, fresh artifact root, fresh MCP
   evidence root, all under `%TEMP%\project-a-canary\<run_id>\`;

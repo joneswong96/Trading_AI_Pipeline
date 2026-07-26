@@ -20,6 +20,8 @@ def test_current_authority_document_and_config_define_one_read_only_topology():
     assert config["project_a"]["topology"]["capture_service"]["port"] == 8765
     assert config["project_a"]["topology"]["primary_cdp_port"] == 9333
     assert config["project_a"]["topology"]["acceptance_only_cdp_port"] == 4999
+    assert config["project_a"]["topology"]["case_v1_db"] == "storage/project_a_case.db"
+    assert config["project_a"]["topology"]["historical_pre_case_db"] == "storage/project_a.db"
     assert config["project_a"]["topology"]["legacy_m0_port_8000"] == "quarantined_not_project_a"
     assert set(config["project_a"]["outputs"].values()) == {"disabled"}
     assert_no_legacy_level_dependency(config, surface="configuration")

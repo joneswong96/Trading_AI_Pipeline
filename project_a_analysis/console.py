@@ -15,8 +15,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
-from capture.base import ROOT
-
+from project_a.case_database import ACTIVE_CASE_DATABASE, require_case_database
 from project_a.runtime import enforce_python_floor, python_runtime_status
 
 from .store import AnalysisStore, utc_z
@@ -263,7 +262,7 @@ def _render_text(command: str, payload: Any) -> str:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Read-only Project A Case Console")
     import os
-    parser.add_argument("--db", default=os.getenv("PROJECT_A_DB", str(ROOT / "storage" / "project_a.db")))
+    parser.add_argument("--db", default=os.getenv("PROJECT_A_DB", str(ACTIVE_CASE_DATABASE)))
     parser.add_argument("--format", choices=("json", "text"), default="json")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("health")
@@ -287,6 +286,7 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     enforce_python_floor(component="project_a_analysis.console")
     args = _parser().parse_args(argv)
+    args.db = str(require_case_database(args.db, surface="project_a_analysis.console"))
     console = CaseConsole(AnalysisStore(args.db))
     try:
         if args.command == "health":

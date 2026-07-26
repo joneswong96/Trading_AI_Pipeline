@@ -25,6 +25,7 @@ import httpx
 
 from capture.base import ROOT
 from contracts import canonical_json
+from project_a.case_database import ACTIVE_CASE_DATABASE, require_case_database
 from project_a.runtime import enforce_python_floor
 from project_a_capture_service.cdp import SCRIPT_ID, SCRIPT_SHA256, SCRIPT_VERSION
 from project_a_capture_service.schemas import (
@@ -401,7 +402,7 @@ class AnalysisWorker:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=os.getenv("PROJECT_A_DB", str(ROOT / "storage" / "project_a.db")))
+    parser.add_argument("--db", default=os.getenv("PROJECT_A_DB", str(ACTIVE_CASE_DATABASE)))
     parser.add_argument("--evidence-root", default=os.getenv(
         "PROJECT_A_MCP_EVIDENCE_ROOT", str(ROOT / "storage" / "project_a_mcp_evidence")))
     parser.add_argument("--poll-seconds", type=float, default=2.0)
@@ -415,6 +416,7 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     enforce_python_floor(component="project_a_analysis.worker")
     args = _parser().parse_args(argv)
+    args.db = str(require_case_database(args.db, surface="project_a_analysis.worker"))
     if args.approve_one_shadow_request and (
         not args.once or not args.approved_job_id or not args.approved_request_sha256
     ):

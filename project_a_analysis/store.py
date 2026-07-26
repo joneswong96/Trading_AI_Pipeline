@@ -14,6 +14,7 @@ from typing import Any, Mapping
 
 from contracts import PROJECT_A_GRADE_SCHEMA_V1, canonical_json, validate_contract
 from ingest.project_a.database import ProjectADatabase
+from project_a.case_database import require_case_database
 from project_a.case_contract import CASE_TERMINAL_STATES, RENKO_MATERIAL_EVENTS, case_creation_rejection
 
 from .capability import PENDING_1M_CAPABILITIES, degraded_evidence_gate, evidence_capabilities
@@ -978,7 +979,7 @@ def _validate_capture_results(evidence: CapturedEvidence, capture_request: dict,
 
 class AnalysisStore:
     def __init__(self, path: str | Path, *, now: datetime | None = None):
-        self.database = ProjectADatabase(path)
+        self.database = ProjectADatabase(require_case_database(path, surface="AnalysisStore"))
         applied = utc_z(now or datetime.now(timezone.utc))
         self.database.migrate(applied)
         conn = self.database.connect()

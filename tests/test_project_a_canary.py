@@ -51,7 +51,7 @@ def test_free_loopback_port_is_allowed():
 
 
 @pytest.mark.parametrize("live", [
-    "storage/project_a.db", "storage/project_a_capture_service.db", "storage/trading.db",
+    "storage/project_a_case.db", "storage/project_a.db", "storage/project_a_capture_service.db", "storage/trading.db",
     "storage/project_a_capture_evidence", "storage/project_a_canary.db",
 ])
 def test_live_storage_paths_are_refused(live):

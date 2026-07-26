@@ -23,7 +23,7 @@ Never reuse these PIDs without a new read-only inspection: PIDs are ephemeral.
    exact owning process and command line. Stop if it is not the known legacy M0
    entrypoint.
 2. Confirm active Project A needs only capture `127.0.0.1:8765`, CDP `9333`,
-   the Analysis Worker, `storage/project_a.db`, and the local Console. Confirm
+   the Analysis Worker, `storage/project_a_case.db`, and the local Console. Confirm
    no current source/runbook/service manager invokes port 8000.
 3. Capture before-state evidence: listener/PID, worker heartbeat, capture health
    (authenticated only if separately authorised), DB paths, and disabled-output
@@ -35,7 +35,7 @@ Never reuse these PIDs without a new read-only inspection: PIDs are ephemeral.
    ```
 
 5. Verify port 8000 has no listener, while 8765/9333 and the intended worker
-   retain their expected state. Check `storage/project_a.db` was not changed by
+   retain their expected state. Check `storage/project_a_case.db` was not changed by
    the stop except for any independently running worker heartbeat.
 6. Preserve process logs and DB timestamps. Demonstrate zero new Telegram,
    Notion, writer, MT5, broker, or order records/output attempts during the

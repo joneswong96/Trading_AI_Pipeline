@@ -27,7 +27,8 @@ project_a:
     primary_cdp_port: 9333
     supplemental_cdp_port: 9222
     acceptance_only_cdp_port: 4999
-    project_a_db: storage/project_a.db
+    case_v1_db: storage/project_a_case.db
+    historical_pre_case_db: storage/project_a.db
     case_schema: project_a_case_*
     legacy_m0_port_8000: quarantined_not_project_a
   outputs:

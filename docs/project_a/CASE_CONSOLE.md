@@ -12,6 +12,11 @@ uv run --python 3.11 --with-requirements requirements.txt python -m project_a_an
 `--format json` (default, machine) or `--format text` (operator). Output is
 deterministic for a fixed clock and redacts any secret-like field.
 
+For future live Case inspection, set `PROJECT_A_DB` only to
+`storage/project_a_case.db`. The historical `storage/project_a.db` is rejected
+before Console startup. Explicit OS-temporary DB paths are allowed only for
+isolated tests.
+
 ## Commands
 
 - `health` — Python runtime policy, DB schema status, worker heartbeats + age,

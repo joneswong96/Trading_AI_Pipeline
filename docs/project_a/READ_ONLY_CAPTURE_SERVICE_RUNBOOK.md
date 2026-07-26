@@ -1,5 +1,10 @@
 # Project A Read-Only Capture Service
 
+> **Phase 1A database boundary:** these are future startup instructions only.
+> The active Case DB is `storage/project_a_case.db`; `storage/project_a.db` is
+> historical pre-Case evidence and must not be initialized, migrated, or used by
+> current Case worker/Console/CLI paths.
+
 The service binds only `127.0.0.1`, connects only to the already-running production
 Chrome endpoint `http://127.0.0.1:9333`, and exposes exactly one MCP tool:
 `project_a_capture_snapshot`. It never launches, navigates, focuses, clicks, types,
@@ -20,7 +25,7 @@ $env:PROJECT_A_CAPTURE_HOST='127.0.0.1'
 $env:PROJECT_A_CAPTURE_PORT='8765'
 $env:PROJECT_A_CAPTURE_DB="$runtime\storage\project_a_capture_service.db"
 $env:PROJECT_A_CAPTURE_ARTIFACT_ROOT="$runtime\storage\project_a_capture_evidence"
-$env:PROJECT_A_DB="$runtime\storage\project_a.db"
+$env:PROJECT_A_DB="$runtime\storage\project_a_case.db"
 $env:PROJECT_A_MCP_SERVER_URL='http://127.0.0.1:8765/mcp'
 $env:PROJECT_A_MCP_CAPTURE_TOOL='project_a_capture_snapshot'
 Remove-Item Env:OPENAI_API_KEY -ErrorAction SilentlyContinue
