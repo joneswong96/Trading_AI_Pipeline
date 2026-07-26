@@ -1,4 +1,10 @@
-"""Phase 1 ingest：raw webhook body -> AlertEvent。
+"""QUARANTINED / PARKED legacy M0 alert parser.
+
+This parser remains only for M0 historical preservation. It is
+non-authoritative and must not be a Project A Case authority or active Project
+A runtime dependency.
+
+Phase 1 ingest：raw webhook body -> AlertEvent。
 
 容錯食 JSON / SNR pipe / 有界純文字。認得：
 - SNR Pure V2.0 原生（top-level "type"：FIRE / ENTRY_PIPELINE(stage) / HALT / CLOSE）

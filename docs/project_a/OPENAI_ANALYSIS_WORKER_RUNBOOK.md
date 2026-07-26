@@ -1,4 +1,10 @@
-# Project A OpenAI Analysis Worker
+# Project A Analysis Worker (provider-disabled)
+
+> **CURRENT AUTHORITY: provider remains disabled.** The legacy port-8000
+> webhook command and every provider activation command below are retained only
+> as historical procedures; they are not active Project A startup paths. Do not
+> start port 8000, enable a provider, or send any external output under this
+> remediation. See [CURRENT_AUTHORITY](CURRENT_AUTHORITY.md).
 
 This slice is XAUUSD-only, `SHADOW`, `MT5_DEMO`, notify/write-disabled,
 broker-disabled, and order-disabled. The worker consumes the same SQLite
@@ -37,10 +43,11 @@ Set-Location $runtime
 $env:PROJECT_A_DB='C:\Users\jones.w\TradingSys\trading-auto\storage\project_a.db'
 ```
 
-Start the existing webhook server:
+The port-8000 webhook is quarantined M0 and must **not** be started for Project
+A:
 
 ```powershell
-uv run --python 3.11 --with-requirements requirements.txt python -m ingest.webhook_server
+# prohibited for active Project A: python -m ingest.webhook_server
 ```
 
 Start the persistent worker in the safe provider-disabled mode:

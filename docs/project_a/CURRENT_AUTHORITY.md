@@ -1,0 +1,52 @@
+# Current Project A authority and topology
+
+Status: **CURRENT AUTHORITY / PARTIALLY IMPLEMENTED / NOT OPERATING**.
+This document supersedes every unlabelled legacy M0 and Session 0–5 planning
+statement for active Project A.
+
+## Product and authority
+
+Project A is a read-only durable XAUUSD Case flow with a local read-only Case
+Console. A valid confirmed `LIQ_V2` revision `9` `LIQ_TOUCH` for
+`ICMARKETS:XAUUSD` 5m is the sole Case creator. Only a distinct post-LIQ
+`RENKO_E1` queues bounded incremental review; E2/Main/Fire/Reset are durable
+context only.
+
+The LIQ canonical event and immutable Case facts are the only numeric level
+authority. The TradingView `Liquidity Levels V2` study is required only for
+exact-study presence and bound screenshot/view confirmation. It supplies no
+numeric plot authority. HPA, `SNR_HPA`, and independent SNR level reads are
+forbidden; the active capture-plan guard fails closed if they return.
+
+## Current source and runtime topology
+
+| Component | Current authority |
+|---|---|
+| Case path | `project_a/case_contract.py`, `project_a_analysis/store.py`, `project_a_analysis/case_schema.py`, `ingest/project_a/raw_producer_adapter.py` |
+| Capture | `project_a_capture_service`, loopback `127.0.0.1:8765`, fixed plan `project_a.capture_plan/1.5` |
+| Browser evidence | Chrome CDP `9333`; `9222` may be supplemental only when an approved plan selects it; `4999` is test/acceptance only |
+| Worker | `python -m project_a_analysis.worker --db <Project A DB>` |
+| Database | `storage/project_a.db` by default; opening the real `AnalysisStore` must create managed `project_a_case_*` schema |
+| Console | `python -m project_a_analysis.console --db <Project A DB> <command>`; local read-only operator view |
+| Outputs | Provider, Telegram, Notion runtime output, writers, MT5, broker, and orders are disabled |
+
+Port 8000 (`python -m ingest.webhook_server`) is **quarantined legacy M0**, not
+an active Project A component. It must not be started or used by Project A.
+The current code has no replacement active HTTP ingress; that is an explicit
+topology limitation, not a claim of operation.
+
+## M0 boundary
+
+M0 source remains preserved for historical inspection and possible future
+reconsideration. `analyze/`, `scheduler/`, legacy parser/trigger, M0 capture,
+assets configuration, M0 prompts, and Session 2–5/output/reviewer artifacts
+are **QUARANTINED / PARKED / NON-AUTHORITATIVE / NOT PART OF ACTIVE PROJECT A**.
+They cannot define Project A startup, databases, analysis, notifications, or
+outputs.
+
+## Maturity and next gate
+
+No Integrated, Validated, Operating, or `VERTICAL_SLICE_PROVEN` claim is valid.
+The next evidence gate is a fresh, read-only plan-1.5 capture with a fresh live
+source, followed by durable Case/Console evidence. It is not authorised by this
+document.

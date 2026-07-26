@@ -1,3 +1,4 @@
+> **HISTORICAL / NON-AUTHORITATIVE / NOT FOR CURRENT PROJECT A.** This artifact documents the retired M0 or Session 0–5 architecture. It is retained for Git-history inspection only and must not define active Project A instructions, configuration, startup, schemas, prompts, runtime, notifications, or outputs. Current authority: `docs/project_a/CURRENT_AUTHORITY.md`.
 # Session 2 baseline audit
 
 Audit date: 2026-07-16. Required baseline: `d10f6eaf44658caa83dba19009eeef5162cf033c` (`project-a: freeze integration contracts and replay foundation`). The integration branch contained and pointed to that commit. Session 2 was created from that exact commit. A concurrent checkout was isolated with a dedicated Git worktree; the pre-existing untracked root `AGENTS.md` and other sessions' files were not copied, edited, or overwritten.

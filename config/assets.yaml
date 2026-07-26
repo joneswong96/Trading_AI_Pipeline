@@ -1,4 +1,7 @@
 # asset list + 每個 asset 嘅 TV layout / TF / session
+# QUARANTINED / PARKED legacy M0 asset/layout configuration.
+# NON-AUTHORITATIVE / NOT PART OF ACTIVE PROJECT A. It must not be selected by
+# Project A startup, Case configuration, analysis, notifications, or outputs.
 # M0: 淨係 XAUUSD（scope 凍結）。M2 先加美股/指數（Q7 到時問 Jones）。
 
 assets:

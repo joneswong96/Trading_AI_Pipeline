@@ -1,3 +1,4 @@
+> **HISTORICAL / NON-AUTHORITATIVE / NOT FOR CURRENT PROJECT A.** This artifact documents the retired M0 or Session 0–5 architecture. It is retained for Git-history inspection only and must not define active Project A instructions, configuration, startup, schemas, prompts, runtime, notifications, or outputs. Current authority: `docs/project_a/CURRENT_AUTHORITY.md`.
 # Project A integration risk register
 
 Likelihood/impact: Low, Medium, High. A release gate is mandatory evidence, not a

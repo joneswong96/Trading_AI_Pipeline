@@ -17,7 +17,7 @@ from capture.base import ROOT
 
 # Every current importable Project A surface (the modules the runtime can load).
 CURRENT_SURFACE = sorted(
-    [ROOT / "project_a" / n for n in ("evidence_bundle.py", "case_contract.py", "runtime.py")]
+    [ROOT / "project_a" / n for n in ("authority.py", "evidence_bundle.py", "case_contract.py", "runtime.py")]
     + list((ROOT / "project_a_analysis").glob("*.py"))
     + list((ROOT / "project_a_capture_service").glob("*.py"))
     + list((ROOT / "project_a_canary").glob("*.py"))
@@ -82,8 +82,7 @@ def test_current_ontology_is_liquidity_levels_v2():
 
 
 def test_m0_analyze_remains_present_and_isolated_from_project_a():
-    # The separate pre-Project-A M0 /analyze product is untouched and is not
-    # imported by any current Project A runtime module.
+    # The parked M0 product is retained but cannot define the Case runtime.
     for rel in M0_FILES:
         assert (ROOT / rel).exists()
     for path in CURRENT_SURFACE:

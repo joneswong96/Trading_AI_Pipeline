@@ -1,4 +1,8 @@
-# Project A reviewer workspace
+# QUARANTINED / PARKED legacy Project A reviewer workspace
+
+> **NON-AUTHORITATIVE / NOT PART OF ACTIVE PROJECT A.** This template refers to
+> retired reviewer/verdict contracts and must not be provisioned, started, or
+> used by active Project A. Provider and Telegram output remain disabled.
 
 This workspace belongs only to the `project-a-reviewer` shadow agent.
 

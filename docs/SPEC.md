@@ -1,3 +1,4 @@
+> **HISTORICAL / NON-AUTHORITATIVE / NOT FOR CURRENT PROJECT A.** This artifact documents the retired M0 or Session 0–5 architecture. It is retained for Git-history inspection only and must not define active Project A instructions, configuration, startup, schemas, prompts, runtime, notifications, or outputs. Current authority: `docs/project_a/CURRENT_AUTHORITY.md`.
 # docs/SPEC.md — trading-auto 完整規則 SPEC（single source）
 
 > **地位**：本檔由 SSOT（`docs/master_plan_ssot.pdf`，即 Notion Master Build Plan 匯出）抄落 repo，係 implement 嗰陣嘅唯一依據。**唔可以自己亂作**；要更深細節睇返 Notion source 頁：📸Chart Analysis (Send Image Here)、🎯Live Trading Supporter Rules、五步：買賣警告信號強度、📚Methodology Reference。

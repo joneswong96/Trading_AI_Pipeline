@@ -7,6 +7,12 @@ from typing import Any
 
 from contracts import canonical_json
 
+from capture.base import ROOT
+from project_a.authority import (
+    assert_capture_reads_are_liq_v2_only,
+    load_current_authority_configuration,
+)
+
 from project_a.evidence_bundle import (
     ApprovedScreenshotRequestAdapter,
     Port9222RequestAdapter,
@@ -118,6 +124,7 @@ def plan_sha256(plan: CapturePlan) -> str:
 
 
 def validate_frozen_plans() -> None:
+    load_current_authority_configuration(ROOT / "config" / "project_a.yaml")
     baseline = plan_for_stage("LIQ_BASELINE")
     delta = plan_for_stage("E1_DELTA")
     if len(baseline.screenshots) != 5 or len(delta.screenshots) != 2:
@@ -125,6 +132,7 @@ def validate_frozen_plans() -> None:
     if {item["request_id"] for item in delta.structured_reads} != E1_READ_IDS:
         raise RuntimeError("frozen E1 structured-read plan drift")
     for plan in (baseline, delta):
+        assert_capture_reads_are_liq_v2_only(plan.structured_reads)
         if plan_sha256(plan) != PLAN_SHA256S[plan.stage]:
             raise RuntimeError(f"frozen {plan.stage} capture plan hash drift")
         for view in plan.views:

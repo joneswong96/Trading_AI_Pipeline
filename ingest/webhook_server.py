@@ -1,10 +1,14 @@
-"""Phase 1 ingest：FastAPI webhook server。POST /alert。
+"""QUARANTINED / PARKED legacy M0 webhook server.
 
 Flow：parse → ingest dedupe → alert_log.insert → trigger.evaluate
        → 若 wake：Telegram 提示「✅ 夠料喇，撳 /analyze」+ Notion(guard) + 落檔；否則只 log。
 
 容錯：快回 200；fan-out 每個 downstream 各自 try/except，任何一個失敗都唔拖冧 endpoint。
 PORT 由 .env 讀，default 8000（跟 Phase 1 SSOT）。
+
+It is preserved for historical M0 reconsideration only. It is not an active
+Project A startup path and its ``__main__`` entrypoint fails closed unless a
+future Jones-approved M0 reactivation acknowledgement is supplied.
 """
 from __future__ import annotations
 
@@ -239,6 +243,11 @@ def _append_wake(event, decision):
 
 
 if __name__ == "__main__":
+    if os.getenv("M0_PARKED_REACTIVATION_ACK", "") != "JONES_APPROVED_M0_REACTIVATION":
+        raise SystemExit(
+            "M0 is QUARANTINED/PARKED and cannot start. "
+            "A separately approved reactivation must set M0_PARKED_REACTIVATION_ACK."
+        )
     import uvicorn
     from project_a.runtime import enforce_python_floor
     enforce_python_floor(component="ingest.webhook_server")

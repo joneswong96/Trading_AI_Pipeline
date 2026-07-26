@@ -30,7 +30,7 @@ def _valid_liq() -> dict[str, object]:
 
 def test_case_contract_freezes_v1_vocabulary_and_jones_only_closure():
     assert CASE_CONTRACT_VERSION == "project_a.case_contract/1.0"
-    assert RUNTIME_STATUS == "APPROVED_AUTHORITY_NOT_IMPLEMENTED"
+    assert RUNTIME_STATUS == "APPROVED_AUTHORITY_PARTIALLY_IMPLEMENTED"
     assert {"BASELINE_PENDING", "ACTIVE", "THESIS_READY", "WAITING_JONES", "ENTERED", "SKIPPED", "CLOSED"} <= CASE_STATES
     assert CASE_TERMINAL_STATES == {"CLOSED"}
     assert RENKO_MATERIAL_EVENTS == {"RENKO_E1", "RENKO_E2", "RENKO_MAIN", "RENKO_FIRE", "RENKO_RESET"}

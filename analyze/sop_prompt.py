@@ -1,11 +1,8 @@
-"""Step 3：砌 Claude vision 嘅 message + 帶 SOP system prompt。
+"""QUARANTINED / PARKED legacy M0 SOP prompt.
 
-SOP_SYSTEM_PROMPT = Jones 2026-06-14 golden self-proof 驗過嘅 prompt（PASS，contract §2 全通）。
-prompt 本體自包輸出 schema（## OUTPUT FORMAT），所以 build_messages 唔再另注 contract，
-淨係帶圖 + 一句指示。
-
-Fresh Eyes（核心原則 #6 / Anti-Failure #22）：每 cycle 從零讀，**唔可以**把上一 cycle 判斷
-注入 prompt。本模組唔接受、唔保存任何 prior-call 參數。
+This former Step-3 M0 prompt is preserved only for future reconsideration. It
+is non-authoritative and must not be imported, selected, or used by active
+Project A Case configuration, runtime, analysis, notifications, or outputs.
 """
 from __future__ import annotations
 

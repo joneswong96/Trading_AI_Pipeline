@@ -1,1 +1,1 @@
-<!-- Intentionally empty. Project A reviews must not carry cross-request memory. -->
+<!-- QUARANTINED / PARKED legacy reviewer template; not active Project A. -->

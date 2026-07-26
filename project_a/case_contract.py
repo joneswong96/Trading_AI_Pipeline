@@ -10,7 +10,7 @@ from collections.abc import Mapping
 
 
 CASE_CONTRACT_VERSION = "project_a.case_contract/1.0"
-RUNTIME_STATUS = "APPROVED_AUTHORITY_NOT_IMPLEMENTED"
+RUNTIME_STATUS = "APPROVED_AUTHORITY_PARTIALLY_IMPLEMENTED"
 # A Story is not a timer.  A Case remains eligible until Jones explicitly
 # records ENTERED or SKIPPED (both are materialised as CLOSED by the store).
 CASE_TERMINAL_STATES = frozenset(("CLOSED",))

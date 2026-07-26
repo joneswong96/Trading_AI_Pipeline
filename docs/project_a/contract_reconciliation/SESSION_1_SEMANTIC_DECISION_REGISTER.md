@@ -1,3 +1,4 @@
+> **HISTORICAL / NON-AUTHORITATIVE / NOT FOR CURRENT PROJECT A.** This artifact documents the retired M0 or Session 0–5 architecture. It is retained for Git-history inspection only and must not define active Project A instructions, configuration, startup, schemas, prompts, runtime, notifications, or outputs. Current authority: `docs/project_a/CURRENT_AUTHORITY.md`.
 > **LEGACY / NON-AUTHORITATIVE / NOT FOR CURRENT RUNTIME.** This document predates the 5B-R5 ontology retirement and describes the superseded Project A Session-2/3 SNR/HPA wire model. The current runtime is the durable Case/Renko pipeline where SNR = Liquidity Levels V2 and HPA is removed. Retained for historical inspection only.
 
 # Session 1 semantic decision register

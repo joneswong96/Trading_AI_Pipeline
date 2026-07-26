@@ -1,24 +1,40 @@
 project_a:
+  authority_document: docs/project_a/CURRENT_AUTHORITY.md
+  product: read_only_durable_case_console
   enabled_instruments: [XAUUSD]
   mode: SHADOW
   execution_environment: MT5_DEMO
   live_execution: false
   order_placement: false
   fail_closed_on_environment_mismatch: true
-  base_timeframe: 1m
-  tradingview:
-    XAUUSD:
-      enabled: true
-      port: 4999
-      expected_symbol: XAUUSD
-      expected_timeframe: 1m
-    USTEC: {enabled: false}
-    DE40: {enabled: false}
-  risk:
-    max_spread_points: 10
-    rr: 1.0
-  contracts:
-    event: EVENT_SCHEMA_V0_2
-    analysis_request: ANALYSIS_REQUEST_SCHEMA_V1
-    ai_verdict: AI_VERDICT_SCHEMA_V1
-    thesis: THESIS_SCHEMA_V1
+  case_creator:
+    producer_id: LIQ_V2
+    producer_revision: "9"
+    event: LIQ_TOUCH
+    symbol: XAUUSD
+    feed: ICMARKETS
+    timeframe: 5m
+  incremental_review:
+    event: RENKO_E1
+    post_liq_only: true
+  liquidity_authority:
+    numeric_source: immutable_liq_canonical_event_and_case_facts
+    study_role: exact_identity_presence_and_screenshot_confirmation_only
+    study_name: Liquidity Levels V2
+    parallel_level_models: forbidden
+  topology:
+    capture_service: {host: 127.0.0.1, port: 8765}
+    primary_cdp_port: 9333
+    supplemental_cdp_port: 9222
+    acceptance_only_cdp_port: 4999
+    project_a_db: storage/project_a.db
+    case_schema: project_a_case_*
+    legacy_m0_port_8000: quarantined_not_project_a
+  outputs:
+    provider: disabled
+    telegram: disabled
+    notion: disabled
+    writers: disabled
+    mt5: disabled
+    broker: disabled
+    orders: disabled

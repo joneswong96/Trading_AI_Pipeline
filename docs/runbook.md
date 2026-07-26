@@ -1,3 +1,10 @@
+# QUARANTINED / PARKED M0 runbook
+
+> **NON-AUTHORITATIVE / NOT PART OF ACTIVE PROJECT A.** Do not use this
+> runbook to start Project A. In particular, port 8000 and M0 notifications are
+> parked pending a separately approved M0 reactivation. Active Project A
+> topology is in `docs/project_a/CURRENT_AUTHORITY.md`.
+
 # Runbook — 點 setup / 點跑 / 點睇 log
 
 > 空殼：每完成一個 build step 就補返對應 section。

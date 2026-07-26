@@ -1,4 +1,9 @@
-"""Phase 1 ingest：觸發規則 + cooldown -> wake decision（deterministic Python）。
+"""QUARANTINED / PARKED legacy M0 wake rules.
+
+This module is non-authoritative historical M0 logic. Active Project A does not
+start it, use it for Case creation, or permit it to emit outputs.
+
+Phase 1 ingest：觸發規則 + cooldown -> wake decision（deterministic Python）。
 
 規則（Phase 1 SPEC）：
 1. SNR FIRE / PRIMED → 即刻 wake。
