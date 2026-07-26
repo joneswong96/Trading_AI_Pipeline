@@ -153,15 +153,15 @@ before the first call.
   raised — later work continues. Counters: pending reorder, projected, orphaned,
   oldest pending age, last successful sweep, last sweep failure.
 - **Degraded-evidence gate:** while MACD 1m / EXP 1m are
-  `PENDING_DEDICATED_1M_NUMERIC_SOURCE`, the deterministic gate caps the
-  *materialised* outcome (grade &le; B, recommendation `WAIT`, no GO) regardless of
-  provider prose. The immutable result row keeps the raw provider grade; the
-  materialised Story State carries the capped effective grade; the cap reason and
-  missing capabilities are recorded in the audit. No fabrication, no volume-pane /
-  port-4999 / other-layout fallback.
+  `PENDING_DEDICATED_1M_NUMERIC_SOURCE`, the deterministic gate preserves the
+  canonical Opportunity Grade but blocks an `IN` Entry Decision to `WAIT`.
+  Baseline always remains `E1_REQUIRED` / `WAIT`; missing, stale, ambiguous, or
+  delayed Evidence also fails closed to `WAIT`. The audit records the entry block
+  and missing capabilities. No fabrication, no volume-pane / port-4999 /
+  other-layout fallback.
 - **Scalable Story Memory:** no 128-analysis hard stop. Each provider request
   carries the immutable baseline, latest materialised state, current delta, a
-  complete chain manifest (every E1 count + identity + grade/recommendation),
+  complete chain manifest (every E1 count + identity + Opportunity Grade/Entry Decision),
   reproducible per-Case segments with stable content hashes (every material /
   opposing / invalidation transition preserved), and recent detailed summaries.
   It fails closed only if the canonical compact form exceeds the hard byte limit,

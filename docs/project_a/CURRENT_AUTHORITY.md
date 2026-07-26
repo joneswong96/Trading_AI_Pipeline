@@ -12,6 +12,13 @@ Console. A valid confirmed `LIQ_V2` revision `9` `LIQ_TOUCH` for
 `RENKO_E1` queues bounded incremental review; E2/Main/Fire/Reset are durable
 context only.
 
+Baseline Opportunity Grade is independent of entry readiness: a Baseline may
+retain any canonical Grade but always records `E1_REQUIRED` / `WAIT`. A valid
+post-LIQ E1 is incremental, records `what_changed` (including
+`NO_MATERIAL_CHANGE`), and may make an `IN`, `WAIT`, or `OUT` Entry Decision.
+The current product contract and latency instrumentation fields are defined in
+[`BASELINE_E1_PRODUCT_CONTRACT.md`](BASELINE_E1_PRODUCT_CONTRACT.md).
+
 The LIQ canonical event and immutable Case facts are the only numeric level
 authority. The TradingView `Liquidity Levels V2` study is required only for
 exact-study presence and bound screenshot/view confirmation. It supplies no

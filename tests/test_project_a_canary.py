@@ -130,7 +130,7 @@ def test_reviewer_is_deterministic_non_actionable_and_no_network():
     resp = reviewer.invoke(job=job, evidence=None, client_request_id="c", idempotency_key="k")
     assert reviewer.network_calls == 0
     assert resp.provider_request_id == "CANARY_DETERMINISTIC_NO_NETWORK"
-    assert resp.grade["grade"] == "A" and resp.grade["recommendation"] == "IN"  # strong raw grade
+    assert resp.grade["grade"] == "A" and resp.grade["entry_decision"] == "WAIT"
 
 
 # ---------------------------------------------------------------------------
@@ -148,16 +148,16 @@ def _slice(tmp_path):
     return path, clock, ingest, store, reviewer, worker
 
 
-def test_slice_liq_creates_case_and_caps_materialised_state(tmp_path):
+def test_slice_liq_creates_case_and_preserves_grade_but_waits_for_e1(tmp_path):
     path, clock, ingest, store, reviewer, worker = _slice(tmp_path)
     assert ingest.receive(raw(liq_touch_event(run_id="t", now=FIXED))).accepted
     cases = store.active_cases(at=clock.value)
     assert len(cases) == 1
     assert worker.tick()["status"] == "COMPLETED"
     state = store.latest_story_state(cases[0]["story_id"])
-    # Deterministic missing-1m gate caps the strong A/IN raw grade to B/WAIT.
-    assert state["latest_grade"]["grade"] == "B"
-    assert state["latest_grade"]["recommendation"] == "WAIT"
+    # Baseline preserves its A Opportunity Grade but cannot enter before E1.
+    assert state["latest_grade"]["grade"] == "A"
+    assert state["latest_grade"]["entry_decision"] == "WAIT"
     caps = store.capability_status()
     assert caps["degraded"] is True
     assert caps["missing_capabilities"] == ["EXP_1M_NUMERIC", "MACD_1M_NUMERIC"]

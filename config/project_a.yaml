@@ -17,6 +17,14 @@ project_a:
   incremental_review:
     event: RENKO_E1
     post_liq_only: true
+  product_contract:
+    baseline_entry_gate: E1_REQUIRED
+    baseline_entry_decision: WAIT
+    e1_entry_gate: E1_REVIEWED
+    evidence_mode: hybrid_numeric_and_visual
+  latency_targets_seconds:
+    baseline: {target: 30, p95: 45, hard_timeout: 60}
+    e1_delta: {target: 8, p95: 15, hard_timeout: 20}
   liquidity_authority:
     numeric_source: immutable_liq_canonical_event_and_case_facts
     study_role: exact_identity_presence_and_screenshot_confirmation_only

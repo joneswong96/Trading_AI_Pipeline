@@ -25,8 +25,8 @@ isolated tests.
   counters, job counts, and audit-chain validity, each classified and rolled up
   to an overall status.
 - `cases` — open Cases: `case_id`/`story_id`, level identity/version, LIQ source
-  time, touch count, Case version, `e1_count`, latest (capped) grade/
-  recommendation, evidence completeness, last update.
+  time, touch count, Case version, `e1_count`, latest Opportunity Grade / Entry
+  Decision, evidence completeness, last update.
 - `case --case-id <id>` — immutable baseline, LIQ/retouch history, Renko
   observation/projection timeline, E1 chain, latest Story State, missing
   evidence/capability gate, and Jones decision status. Invalid id fails closed

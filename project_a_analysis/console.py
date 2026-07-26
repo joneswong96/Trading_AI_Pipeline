@@ -169,7 +169,7 @@ class CaseConsole:
                 "e1_count": e1_count,
                 "status": case["status"],
                 "latest_grade": (state or {}).get("latest_grade", {}).get("grade") if state else None,
-                "latest_recommendation": (state or {}).get("latest_grade", {}).get("recommendation") if state else None,
+                "latest_entry_decision": (state or {}).get("latest_grade", {}).get("entry_decision") if state else None,
                 "evidence_status": "DEGRADED_EVIDENCE" if self.store.capability_status()["degraded"] else "COMPLETE_EVIDENCE",
                 "closed_by_jones": (state or {}).get("closed_by_jones", False) if state else False,
                 "last_update": (state or {}).get("recorded_at") if state else None,
@@ -253,7 +253,7 @@ def _render_text(command: str, payload: Any) -> str:
         return "\n".join(lines)
     if command == "cases":
         lines = [f"{c['case_id']}  gen{c['generation']}  e1={c['e1_count']}  "
-                 f"grade={c['latest_grade']}  reco={c['latest_recommendation']}  "
+                 f"grade={c['latest_grade']}  entry={c['latest_entry_decision']}  "
                  f"closed_by_jones={c['closed_by_jones']}" for c in payload]
         return "\n".join(lines) if lines else "(no open cases)"
     return json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)

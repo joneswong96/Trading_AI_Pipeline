@@ -16,6 +16,9 @@ from contracts import PROJECT_A_GRADE_SCHEMA_V1, canonical_json, validate_contra
 from ingest.project_a.database import ProjectADatabase
 from project_a.case_database import require_case_database
 from project_a.case_contract import CASE_TERMINAL_STATES, RENKO_MATERIAL_EVENTS, case_creation_rejection
+from project_a.product_contract import (
+    TRAJECTORY_FIELDS, trajectory_template, validate_analysis_result, with_result_availability,
+)
 
 from .capability import PENDING_1M_CAPABILITIES, degraded_evidence_gate, evidence_capabilities
 from .case_schema import ensure_case_schema
@@ -377,6 +380,7 @@ def enqueue_analysis_trigger(
             "accepted_request": effective_evidence_request,
             "liquidity_event_facts": _capture_liquidity_facts(liquidity_event_facts),
         },
+        "trajectory": trajectory_template(event_received_at=at, case_loaded_or_created_at=at),
         "safety": {
             "symbol": "XAUUSD", "mode": "SHADOW", "execution_environment": "MT5_DEMO",
             "live_execution": False, "order_placement": False, "broker": False,
@@ -508,6 +512,7 @@ def _queue_e1_review(conn: sqlite3.Connection, *, case: sqlite3.Row, observation
         "capture": {"scope": "BOUNDED_DELTA", "mode": "MCP_STRUCTURED_READS_AND_SCREENSHOTS",
                     "accepted_request": accepted_request,
                     "liquidity_event_facts": baseline_context["capture"]["liquidity_event_facts"]},
+        "trajectory": trajectory_template(event_received_at=at, case_loaded_or_created_at=at),
         "safety": {"symbol": "XAUUSD", "mode": "SHADOW", "execution_environment": "MT5_DEMO",
                    "live_execution": False, "order_placement": False, "broker": False,
                    "mt5_connection": False, "writers": False},
@@ -1294,6 +1299,7 @@ class AnalysisStore:
                  request_manifest_sha256: str, at: datetime) -> None:
         at_text = utc_z(at)
         validate_contract(PROJECT_A_GRADE_SCHEMA_V1, grade)
+        validate_analysis_result(grade)
         expected_identity = {
             "story_id": job["story_id"], "analysis_id": job["analysis_id"],
             "parent_analysis_id": job["parent_analysis_id"], "stage": job["stage"],
@@ -1308,10 +1314,17 @@ class AnalysisStore:
         )
         if grade["probability_band"] != expected_band:
             raise RuntimeError("Grade probability band changed before persistence")
-        if grade["recommendation"] != "WAIT" and (
-            grade["grade"] == "UNGRADABLE" or grade["evidence_freshness"] == "STALE"
-        ):
-            raise RuntimeError("unsafe stale/ungradable recommendation rejected at persistence")
+        recorded_trajectory = (job.get("request_context") or {}).get("trajectory") or {}
+        merged_trajectory = dict(grade["trajectory"])
+        for field in TRAJECTORY_FIELDS:
+            recorded = recorded_trajectory.get(field)
+            supplied = merged_trajectory.get(field)
+            if recorded is not None and supplied not in (None, recorded):
+                raise RuntimeError("provider cannot replace trusted trajectory timestamps")
+            if recorded is not None:
+                merged_trajectory[field] = recorded
+        grade = {**grade, "trajectory": merged_trajectory}
+        grade = with_result_availability(grade, persisted_at=at_text)
         grade_json = canonical_json(grade)
         with self.database.transaction(immediate=True) as conn:
             if conn.execute("SELECT 1 FROM project_a_analysis_results WHERE analysis_id=?",
@@ -1341,11 +1354,8 @@ class AnalysisStore:
                  job["capture_manifest_sha256"], client_request_id, response_id,
                  provider_request_id, model),
             )
-            # Deterministic degraded-evidence gate: while MACD 1m / EXP 1m numeric
-            # reads are PENDING_DEDICATED_1M_NUMERIC_SOURCE the materialised state
-            # is capped (grade <= B, no GO). Provider prose cannot raise this. The
-            # immutable result row keeps the raw provider grade; the materialised
-            # Story State carries the capped effective grade.
+            # Missing 1m numeric evidence blocks IN but never rewrites the canonical
+            # Opportunity Grade. Grade and Entry Decision are separate concepts.
             job_context = json.loads(conn.execute(
                 "SELECT request_context_json FROM project_a_analysis_jobs WHERE job_id=?",
                 (job["job_id"],)).fetchone()["request_context_json"])
@@ -1356,7 +1366,7 @@ class AnalysisStore:
             capabilities = evidence_capabilities(present_read_ids)
             gate = degraded_evidence_gate(grade, capabilities)
             effective_grade = {**grade, "grade": gate["effective_grade"],
-                               "recommendation": gate["effective_recommendation"]}
+                               "entry_decision": gate["effective_entry_decision"]}
             effective_grade_json = canonical_json(effective_grade)
             previous = conn.execute(
                 "SELECT * FROM project_a_story_state_history WHERE story_id=? "
@@ -1403,9 +1413,9 @@ class AnalysisStore:
                    document={"analysis_id": job["analysis_id"], "stage": job["stage"],
                              "e1_count": job["e1_count"], "response_id": response_id,
                              "provider_request_id": provider_request_id, "model": model,
-                             "raw_grade": grade["grade"], "raw_recommendation": grade["recommendation"],
+                             "raw_grade": grade["grade"], "raw_entry_decision": grade["entry_decision"],
                              "effective_grade": gate["effective_grade"],
-                             "recommendation": gate["effective_recommendation"],
+                             "entry_decision": gate["effective_entry_decision"],
                              "evidence_status": gate["evidence_status"],
                              "degraded_evidence": gate["evidence_status"] == "DEGRADED_EVIDENCE",
                              "missing_capabilities": gate["missing_capabilities"],

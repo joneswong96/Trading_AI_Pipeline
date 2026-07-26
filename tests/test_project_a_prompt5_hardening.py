@@ -151,11 +151,11 @@ def test_missing_1m_capabilities_are_explicit():
     assert caps["pending_source"] == "PENDING_DEDICATED_1M_NUMERIC_SOURCE"
 
 
-@pytest.mark.parametrize("raw_grade,raw_reco", [("A+", "IN"), ("A", "IN"), ("B+", "IN")])
-def test_missing_macd_1m_caps_grade_at_b_and_wait(raw_grade, raw_reco):
+@pytest.mark.parametrize("raw_grade,raw_decision", [("A+", "IN"), ("A", "IN"), ("B+", "IN")])
+def test_missing_macd_1m_preserves_grade_and_blocks_entry(raw_grade, raw_decision):
     caps = evidence_capabilities(E1_READ_IDS)
-    gate = degraded_evidence_gate({"grade": raw_grade, "recommendation": raw_reco}, caps)
-    assert gate["effective_grade"] == "B" and gate["effective_recommendation"] == "WAIT"
+    gate = degraded_evidence_gate({"grade": raw_grade, "entry_decision": raw_decision}, caps)
+    assert gate["effective_grade"] == raw_grade and gate["effective_entry_decision"] == "WAIT"
     assert gate["capped"] is True and "MACD_1M_NUMERIC" in gate["cap_reason"]
 
 
@@ -167,14 +167,14 @@ def test_provider_output_cannot_override_the_cap(tmp_path, monkeypatch):
 
     def strong_grade(job):
         # Provider returns the strongest possible actionable grade.
-        return {**base_grade(job), "grade": "A+", "recommendation": "IN"}
+        return {**base_grade(job), "grade": "A+", "entry_decision": "WAIT"}
 
     monkeypatch.setattr(wt, "grade", strong_grade)
     assert ingest.receive(raw(liq())).accepted
     assert worker.tick()["status"] == "COMPLETED"
     state = store.latest_story_state(store.active_cases(at=clock.value)[0]["story_id"])
-    assert state["latest_grade"]["grade"] == "B"                    # provider A+ deterministically capped
-    assert state["latest_grade"]["recommendation"] == "WAIT"        # provider IN blocked to WAIT
+    assert state["latest_grade"]["grade"] == "A+"                   # Opportunity Grade is preserved
+    assert state["latest_grade"]["entry_decision"] == "WAIT"        # Baseline waits for E1
 
 
 def test_no_fallback_to_volume_pane_4999_or_other_layout():
@@ -211,7 +211,7 @@ def _mk_analyses(count, *, material_at=()):
         aid = f"analysis_{i:032d}"
         material = [f"material change at {i}"] if i in material_at else []
         grade_dict = {
-            "grade": "B", "recommendation": "WAIT", "expected_direction": "SHORT",
+            "grade": "B", "entry_decision": "WAIT", "expected_direction": "SHORT",
             "material_changes": material,
             "opposing_evidence": [f"opp {i}"] if i in material_at else [],
             "invalidation": f"invalidation-{i}" if i in material_at else "baseline invalidation",

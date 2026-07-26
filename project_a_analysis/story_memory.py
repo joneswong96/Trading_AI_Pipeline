@@ -6,7 +6,7 @@ module replaces that with a deterministic representation that:
 
 * keeps every immutable analysis represented (nothing silently dropped);
 * carries a complete lightweight chain manifest (every E1 count + analysis
-  identity + grade/recommendation);
+  identity + Opportunity Grade/Entry Decision);
 * carries every material-change / opposing-evidence / invalidation transition in
   reproducible per-Case segments with stable content hashes;
 * keeps recent analyses in full detail, byte-budget permitting;
@@ -47,7 +47,7 @@ def _manifest_entry(analysis: Mapping[str, Any]) -> dict[str, Any]:
         "parent_analysis_id": analysis["parent_analysis_id"],
         "stage": analysis["stage"],
         "grade": grade.get("grade"),
-        "recommendation": grade.get("recommendation"),
+        "entry_decision": grade.get("entry_decision"),
         "expected_direction": grade.get("expected_direction"),
         "material_change_count": len(grade.get("material_changes") or []),
         "has_invalidation": bool(grade.get("invalidation")),
@@ -63,7 +63,7 @@ def _segment_entry(analysis: Mapping[str, Any]) -> dict[str, Any]:
         "stage": analysis["stage"],
         "expected_direction": grade.get("expected_direction"),
         "grade": grade.get("grade"),
-        "recommendation": grade.get("recommendation"),
+        "entry_decision": grade.get("entry_decision"),
         "material_changes": list(grade.get("material_changes") or []),
         "opposing_evidence": list(grade.get("opposing_evidence") or []),
         "invalidation": grade.get("invalidation"),

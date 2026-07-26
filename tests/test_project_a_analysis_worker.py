@@ -16,6 +16,7 @@ from PIL import Image
 from contracts import canonical_json
 from ingest.project_a.config import ProjectAConfig
 from ingest.project_a.raw_producer_adapter import ProjectARawProducerAdapter
+from project_a.product_contract import BASELINE_ENTRY_GATE, E1_ENTRY_GATE, trajectory_template
 from project_a_analysis.provider import (
     OpenAIProviderConfig,
     OpenAIResponsesProvider,
@@ -212,12 +213,16 @@ def grade(job):
         "story_id": job["story_id"], "analysis_id": job["analysis_id"],
         "parent_analysis_id": job["parent_analysis_id"], "stage": job["stage"],
         "e1_count": job["e1_count"], "expected_direction": "SHORT", "grade": "B+",
-        "probability_band": "HIGH", "recommendation": "WAIT",
+        "probability_band": "HIGH",
+        "entry_gate": BASELINE_ENTRY_GATE if job["stage"] == "LIQ_BASELINE" else E1_ENTRY_GATE,
+        "entry_decision": "WAIT", "analysis_status": "COMPLETE",
         "supporting_evidence": ["verified liquidity interaction"], "opposing_evidence": [],
         "material_changes": ["new E1"] if job["stage"] == "E1_DELTA" else [],
+        "what_changed": ["new E1"] if job["stage"] == "E1_DELTA" else [],
         "inherited_thesis": "XAUUSD liquidity rejection remains under review",
         "invalidation": "verified break beyond the tracked liquidity zone",
-        "confidence": 0.72, "evidence_freshness": "FRESH", "rationale": "SHADOW evidence review",
+        "confidence": 0.72, "evidence_freshness": "FRESH", "trajectory": trajectory_template(),
+        "rationale": "SHADOW evidence review",
     }
 
 
@@ -287,7 +292,7 @@ def test_liq_creates_full_analysis_provider_request_and_materialised_story(tmp_p
     assert "full_baseline_evidence" in request["analyst_context"]
     story = store.active_story()
     assert story["latest_materialised_state"]["e1_count"] == 0
-    assert story["latest_materialised_state"]["latest_grade"]["recommendation"] == "WAIT"
+    assert story["latest_materialised_state"]["latest_grade"]["entry_decision"] == "WAIT"
     case = store.active_cases(at=clock())[0]
     assert store.immutable_baseline(case["case_id"])["capture_manifest_sha256"]
     assert store.audit()["chain_valid"] is True
