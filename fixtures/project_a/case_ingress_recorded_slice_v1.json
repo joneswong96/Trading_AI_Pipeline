@@ -1,0 +1,13 @@
+{
+  "fixture_schema": "project_a.case_ingress_recorded_slice/1.0",
+  "disposition": "RECORDED_LOCAL_TEST_ONLY",
+  "baseline_outcome": {
+    "grade": "B",
+    "entry_decision": "WAIT",
+    "entry_gate": "E1_REQUIRED"
+  },
+  "e1_outcome": {
+    "entry_gate": "E1_REVIEWED",
+    "what_changed": ["NO_MATERIAL_CHANGE"]
+  }
+}
