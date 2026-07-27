@@ -22,6 +22,7 @@ from .windows_credentials import (
 Popen = Callable[..., Any]
 CAPTURE_DB = ROOT / "storage" / "project_a_capture_service.db"
 CAPTURE_ARTIFACT_ROOT = ROOT / "storage" / "project_a_capture_evidence"
+CASE_DB = ROOT / "storage" / "project_a_case.db"
 
 
 def _authorised_target(target: str) -> None:
@@ -60,6 +61,28 @@ def launch_capture(*, backend: CredentialBackend, target: str = CREDENTIAL_TARGE
         child_environment = {} if "child_environment" in locals() else {}
 
 
+def launch_worker(*, backend: CredentialBackend, capture_pid: int, target: str = CREDENTIAL_TARGET,
+                  parent_environment: Mapping[str, str] | None = None,
+                  popen: Popen = subprocess.Popen) -> int:
+    if capture_pid <= 0:
+        raise CredentialError("capture listener identity is invalid")
+    _authorised_target(target)
+    token = read_capture_token(backend, target=target)
+    try:
+        environment = _child_environment(parent_environment or os.environ, token)
+        environment.update({
+            "PROJECT_A_MCP_SERVER_URL": "http://127.0.0.1:8765/mcp",
+            "PROJECT_A_MCP_CAPTURE_TOOL": "project_a_capture_snapshot",
+            "PROJECT_A_CAPTURE_SERVER_PID": str(capture_pid),
+            "PROJECT_A_CAPTURE_MAX_ATTEMPTS": "1",
+        })
+        child = popen([sys.executable, "-m", "project_a_analysis.worker", "--db", str(CASE_DB), "--poll-seconds", "15"], cwd=str(ROOT), env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return int(child.pid)
+    finally:
+        token = ""
+        environment = {} if "environment" in locals() else {}
+
+
 def _health(*, authenticated: bool, backend: CredentialBackend | None = None,
             target: str = CREDENTIAL_TARGET) -> tuple[bool, int, str | None]:
     headers: dict[str, str] = {}
@@ -84,7 +107,8 @@ def _health(*, authenticated: bool, backend: CredentialBackend | None = None,
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("status", "create", "launch", "delete", "unauthenticated-health", "authenticated-health"))
+    parser.add_argument("command", choices=("status", "create", "launch", "launch-worker", "delete", "unauthenticated-health", "authenticated-health"))
+    parser.add_argument("--capture-pid", type=int)
     parser.add_argument("--target", default=CREDENTIAL_TARGET)
     return parser
 
@@ -107,6 +131,12 @@ def main(argv: list[str] | None = None, *, backend: CredentialBackend | None = N
         elif args.command == "launch":
             launch_capture(backend=store, target=args.target, popen=popen,
                            parent_environment=parent_environment)
+            print("launcher_started")
+        elif args.command == "launch-worker":
+            if args.capture_pid is None:
+                raise CredentialError("capture listener identity is required")
+            launch_worker(backend=store, target=args.target, capture_pid=args.capture_pid, popen=popen,
+                          parent_environment=parent_environment)
             print("launcher_started")
         elif args.command == "unauthenticated-health":
             _, status, _ = _health(authenticated=False)

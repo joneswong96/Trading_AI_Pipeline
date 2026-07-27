@@ -331,6 +331,7 @@ class AnalysisWorker:
                         pending["job_id"], at=self.clock(), worker_id=self.worker_id,
                         lease_token=pending["capture_lease_token"],
                         code="CAPTURE_INTEGRITY_FAILURE", detail=str(exc),
+                        maximum_attempts=int(os.getenv("PROJECT_A_CAPTURE_MAX_ATTEMPTS", "5")),
                     )
                 except RuntimeError:
                     retry = {"status": "PENDING_CAPTURE", "failure_code": "CAPTURE_LEASE_LOST"}
