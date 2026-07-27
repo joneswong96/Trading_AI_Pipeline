@@ -12,60 +12,55 @@ changes chart state, opens Pine/alerts, or accepts caller-supplied browser opera
 
 ## Set safe local configuration
 
-Run from PowerShell. The token is generated in memory and is not printed:
+The capture token is a user-scoped Windows Credential Manager Generic
+Credential. It is never placed in a shell environment, `.env` file, command
+line, repository file, log, or chat transcript. The secure launcher reads it
+only to construct the child capture-service environment.
+
+Run from PowerShell. The `create` command generates one token in memory and
+creates it only when the target is absent; it never overwrites an existing
+credential:
 
 ```powershell
 $runtime='C:\Users\jones.w\TradingSys\trading-auto'
 Set-Location $runtime
-$tokenBytes=New-Object byte[] 32
-[Security.Cryptography.RandomNumberGenerator]::Fill($tokenBytes)
-$env:PROJECT_A_CAPTURE_TOKEN=[Convert]::ToBase64String($tokenBytes)
-[Array]::Clear($tokenBytes,0,$tokenBytes.Length)
-$env:PROJECT_A_CAPTURE_HOST='127.0.0.1'
-$env:PROJECT_A_CAPTURE_PORT='8765'
-$env:PROJECT_A_CAPTURE_DB="$runtime\storage\project_a_capture_service.db"
-$env:PROJECT_A_CAPTURE_ARTIFACT_ROOT="$runtime\storage\project_a_capture_evidence"
 $env:PROJECT_A_DB="$runtime\storage\project_a_case.db"
 $env:PROJECT_A_MCP_SERVER_URL='http://127.0.0.1:8765/mcp'
 $env:PROJECT_A_MCP_CAPTURE_TOOL='project_a_capture_snapshot'
 Remove-Item Env:OPENAI_API_KEY -ErrorAction SilentlyContinue
 Remove-Item Env:PROJECT_A_OPENAI_MODEL -ErrorAction SilentlyContinue
 Remove-Item Env:PROJECT_A_OPENAI_BILLING_CONFIRMED -ErrorAction SilentlyContinue
+py -3.11 -m project_a_capture_service.secure_launcher status
+py -3.11 -m project_a_capture_service.secure_launcher create
 ```
 
-The same `PROJECT_A_CAPTURE_TOKEN` value must be inherited by the capture-service
-and worker processes. Do not write it to source, committed files, chat, or logs.
+The fixed target is `ProjectA/CaptureToken`. Deletion is deliberately available
+only as the separately explicit `secure_launcher delete` command; do not use it
+as part of normal activation. The Case analysis worker must not inherit the
+capture token and does not need to be restarted for capture-service activation.
 
 ## Start and verify capture service
 
-Foreground:
+Start only through the credential-aware launcher. It uses the installed Python
+runtime directly and does not create or update `uv.lock`:
 
 ```powershell
-uv run --python 3.11 --with-requirements requirements.txt python -m project_a_capture_service serve
-```
-
-Hidden process with recorded launcher PID:
-
-```powershell
-$captureProcess=Start-Process uv -WorkingDirectory $runtime -WindowStyle Hidden -PassThru -ArgumentList @('run','--python','3.11','--with-requirements','requirements.txt','python','-m','project_a_capture_service','serve')
-$captureDeadline=[DateTime]::UtcNow.AddSeconds(30)
-do {
-  $captureListeners=@(Get-NetTCPConnection -State Listen -LocalPort 8765 -ErrorAction SilentlyContinue)
-  if($captureListeners.Count -eq 1){break}
-  Start-Sleep -Milliseconds 100
-} while([DateTime]::UtcNow -lt $captureDeadline)
-if($captureListeners.Count -ne 1 -or $captureListeners[0].LocalAddress -ne '127.0.0.1'){throw 'Capture service did not establish one loopback listener'}
-$env:PROJECT_A_CAPTURE_SERVER_PID=[string]$captureListeners[0].OwningProcess
+py -3.11 -m project_a_capture_service.secure_launcher launch
 ```
 
 Authenticated health and exact MCP schema check:
 
 ```powershell
-uv run --python 3.11 --with-requirements requirements.txt python -m project_a_capture_service health
-uv run --python 3.11 --with-requirements requirements.txt python -m project_a_capture_service mcp-ready
+py -3.11 -m project_a_capture_service.secure_launcher unauthenticated-health
+py -3.11 -m project_a_capture_service.secure_launcher authenticated-health
 ```
 
-Read-only production 9333 preflight (no tool call and no synthetic LIQ/E1):
+The first command must report `authentication_rejected`; the second must report
+`authenticated_health_ok`. Neither makes a capture request. A browser preflight
+uses CDP page scripts and screenshot operations, so perform it only when that
+separate activity is explicitly authorised.
+
+Read-only production 9333 preflight (separate authorization required):
 
 ```powershell
 uv run --python 3.11 --with-requirements requirements.txt python -m project_a_capture_service preflight
@@ -110,10 +105,6 @@ do {
 if($captureListeners.Count -ne 1 -or $captureListeners[0].LocalAddress -ne '127.0.0.1'){throw 'Capture service did not establish one loopback listener'}
 $env:PROJECT_A_CAPTURE_SERVER_PID=[string]$captureListeners[0].OwningProcess
 ```
-
-Restart the Analysis Worker after a capture-service restart so it inherits the
-new pinned `PROJECT_A_CAPTURE_SERVER_PID`. The worker refuses to send the bearer
-token unless that exact PID owns the verified loopback listener.
 
 ## Start provider-disabled Analysis Worker
 
