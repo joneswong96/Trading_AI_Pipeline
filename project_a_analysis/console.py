@@ -150,6 +150,48 @@ class CaseConsole:
         }
 
     # ---- cases ------------------------------------------------------------
+    def _baseline_reconstruction(self, case_id: str) -> dict[str, Any] | None:
+        baseline = self.store.immutable_baseline(case_id)
+        if baseline is None:
+            return None
+        job = next((item for item in self.store.inspect_jobs()
+                    if item["job_id"] == baseline["baseline_job_id"]), None)
+        if job is None:
+            return {
+                "status": "MISSING_JOB",
+                "baseline_job_id": baseline["baseline_job_id"],
+                "grade": "B", "entry_gate": "E1_REQUIRED", "entry_decision": "WAIT",
+                "source": "DETERMINISTIC_BASELINE_GATE_NO_PROVIDER",
+            }
+        capture = self.store.capture_for_job(job["job_id"])
+        if capture is None:
+            return {
+                "status": job["status"],
+                "baseline_job_id": job["job_id"],
+                "analysis_id": job["analysis_id"],
+                "grade": "B", "entry_gate": "E1_REQUIRED", "entry_decision": "WAIT",
+                "source": "DETERMINISTIC_BASELINE_GATE_NO_PROVIDER",
+            }
+        manifest = json.loads(capture["manifest_json"])
+        quality = "FRESH" if (
+            manifest.get("status") == "COMPLETED"
+            and manifest.get("evidence_freshness") == "FRESH"
+            and manifest.get("structured_reads_complete") is True
+            and manifest.get("screenshots_complete") is True
+        ) else "INCOMPLETE"
+        return {
+            "status": job["status"],
+            "analysis_id": job["analysis_id"],
+            "baseline_job_id": job["job_id"],
+            "capture_id": capture["capture_id"],
+            "capture_manifest_sha256": capture["manifest_sha256"],
+            "captured_at": capture["completed_at"],
+            "capture_plan_version": manifest.get("capture_plan_version"),
+            "evidence_quality": quality,
+            "grade": "B", "entry_gate": "E1_REQUIRED", "entry_decision": "WAIT",
+            "source": "DETERMINISTIC_BASELINE_GATE_NO_PROVIDER",
+        }
+
     def cases(self, *, limit: int = 200) -> list[dict[str, Any]]:
         rows = self.store.active_cases(at=self.now)[:limit]
         result = []
@@ -159,6 +201,7 @@ class CaseConsole:
             touch = max((h["touch_count"] for h in history), default=None)
             state = self.store.latest_story_state(case["story_id"])
             projections = self.store.case_renko_projections(case["case_id"])
+            baseline = self._baseline_reconstruction(case["case_id"])
             e1_count = max((p["e1_count"] for p in projections if p["event_name"] == "RENKO_E1"), default=0)
             result.append({
                 "case_id": case["case_id"], "story_id": case["story_id"],
@@ -168,8 +211,10 @@ class CaseConsole:
                 "touch_count": touch, "case_version": case["case_version"],
                 "e1_count": e1_count,
                 "status": case["status"],
-                "latest_grade": (state or {}).get("latest_grade", {}).get("grade") if state else None,
-                "latest_entry_decision": (state or {}).get("latest_grade", {}).get("entry_decision") if state else None,
+                "latest_grade": ((state or {}).get("latest_grade", {}).get("grade") if state
+                                  else None) or (baseline or {}).get("grade"),
+                "latest_entry_decision": ((state or {}).get("latest_grade", {}).get("entry_decision") if state
+                                           else None) or (baseline or {}).get("entry_decision"),
                 "evidence_status": "DEGRADED_EVIDENCE" if self.store.capability_status()["degraded"] else "COMPLETE_EVIDENCE",
                 "closed_by_jones": (state or {}).get("closed_by_jones", False) if state else False,
                 "last_update": (state or {}).get("recorded_at") if state else None,
@@ -186,6 +231,7 @@ class CaseConsole:
         return {
             "case": case,
             "immutable_baseline": self.store.immutable_baseline(case_id),
+            "baseline_reconstruction": self._baseline_reconstruction(case_id),
             "liq_retouch_history": self.store.case_event_history(case_id),
             "renko_projections": self.store.case_renko_projections(case_id),
             "latest_story_state": state,

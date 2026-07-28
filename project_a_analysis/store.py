@@ -1756,6 +1756,20 @@ class AnalysisStore:
         finally:
             conn.close()
 
+    def capture_for_job(self, job_id: str) -> dict | None:
+        """Return the immutable capture receipt for a job, read-only."""
+        conn = self.database.connect()
+        try:
+            row = conn.execute(
+                "SELECT capture_id,job_id,completed_at,manifest_json,manifest_sha256,"
+                "structured_evidence_json,image_manifest_json,capture_complete "
+                "FROM project_a_analysis_captures WHERE job_id=?",
+                (job_id,),
+            ).fetchone()
+            return None if row is None else dict(row)
+        finally:
+            conn.close()
+
     def story_mapping(self, case_id: str) -> dict | None:
         conn = self.database.connect()
         try:

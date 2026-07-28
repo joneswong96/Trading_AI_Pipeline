@@ -10,6 +10,8 @@ storage/calls/*
 !storage/calls/.gitkeep
 storage/pw_profile/
 storage/*.db
+storage/project_a_capture_evidence/
+storage/project_a_mcp_evidence/
 
 # ── git init hardening（P2c promote 2026-06-20）— runtime/generated artifacts，唔入版控 ──
 # 避免公開市場/帳戶/session 數據；source code（storage/{__init__,db,retention}.py）照 commit。
