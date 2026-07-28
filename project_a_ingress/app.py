@@ -1,4 +1,4 @@
-"""Authenticated Case-only ingress, deliberately inactive until separately enabled.
+"""Authenticated Case-only ingress composition root.
 
 The module owns no listener and reads no environment configuration.  Its default
 application returns a stable disabled response.  A caller must explicitly opt
@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import hmac
 import json
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 from typing import Callable
 
 from fastapi import FastAPI, Request
@@ -22,6 +25,11 @@ from project_a.case_database import ACTIVE_CASE_DATABASE, require_case_database
 
 
 CASE_INGRESS_PATH = "/project-a/case/v1/recorded-receipt"
+PUBLIC_CASE_INGRESS_PATH = "/alert"
+AUTH_FIELD = "__project_a_auth"
+MAX_BODY_BYTES = 262_144
+RATE_LIMIT_WINDOW_SECONDS = 60.0
+RATE_LIMIT_MAX_REQUESTS = 12
 
 
 class CaseIngressIsolationError(ValueError):
@@ -61,11 +69,36 @@ def _sequence_rejection(raw_body: bytes) -> str | None:
     return None
 
 
+def _strip_and_authenticate(raw_body: bytes, expected: str) -> tuple[bytes | None, str | None]:
+    """Authenticate and remove the envelope before any producer processing."""
+    try:
+        pairs: list[tuple[str, object]] = []
+
+        def collect(items: list[tuple[str, object]]) -> dict[str, object]:
+            pairs.extend(items)
+            return dict(items)
+
+        document = json.loads(raw_body.decode("utf-8", "strict"), object_pairs_hook=collect)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None, "UNAUTHENTICATED"
+    if not isinstance(document, dict):
+        return None, "UNAUTHENTICATED"
+    auth_pairs = [(key, value) for key, value in pairs if key == AUTH_FIELD]
+    if len(auth_pairs) != 1 or not isinstance(auth_pairs[0][1], str) or not auth_pairs[0][1]:
+        return None, "UNAUTHENTICATED"
+    supplied = auth_pairs[0][1]
+    if not hmac.compare_digest(supplied, expected):
+        return None, "UNAUTHENTICATED"
+    sanitized = {key: value for key, value in document.items() if key != AUTH_FIELD}
+    return json.dumps(sanitized, separators=(",", ":"), ensure_ascii=False).encode("utf-8"), None
+
+
 def create_case_ingress(
     *,
     enabled: bool = False,
     database_path: str | Path | None = None,
     bearer_token: str | None = None,
+    live: bool = False,
     clock: Callable[[], datetime] = _utc_now,
 ) -> FastAPI:
     """Create the narrow Case ingress without binding a port or enabling it globally.
@@ -75,7 +108,15 @@ def create_case_ingress(
     value stays in the application closure and is never logged, persisted, or
     passed to the underlying producer adapter.
     """
-    app = FastAPI(title="project-a-case-ingress", version="1.0")
+    if live:
+        if not enabled:
+            raise CaseIngressIsolationError("live Case ingress requires enabled=True")
+        if database_path is None or Path(database_path).resolve() != ACTIVE_CASE_DATABASE.resolve():
+            raise CaseIngressIsolationError("live Case ingress requires the active Project A Case database")
+    app = FastAPI(
+        title="project-a-case-ingress", version="1.0",
+        docs_url=None, redoc_url=None, openapi_url=None,
+    )
 
     if not enabled:
         @app.post(CASE_INGRESS_PATH)
@@ -88,20 +129,38 @@ def create_case_ingress(
         raise CaseIngressIsolationError("enabled Case ingress requires an explicit isolated database")
     if not isinstance(bearer_token, str) or not bearer_token:
         raise CaseIngressIsolationError("enabled Case ingress requires a non-empty in-memory bearer value")
-    isolated_path = _authorised_isolated_database(database_path)
-    adapter = ProjectARawProducerAdapter(ProjectAConfig(database_path=isolated_path), clock=clock)
+    target_path = require_case_database(database_path, surface="project_a_ingress") if live else _authorised_isolated_database(database_path)
+    adapter = ProjectARawProducerAdapter(ProjectAConfig(database_path=target_path), clock=clock)
     expected_authorization = "Bearer " + bearer_token
+    request_times: deque[float] = deque()
+    request_lock = Lock()
 
-    @app.post(CASE_INGRESS_PATH)
+    def rate_limited() -> bool:
+        now = monotonic()
+        with request_lock:
+            while request_times and now - request_times[0] >= RATE_LIMIT_WINDOW_SECONDS:
+                request_times.popleft()
+            if len(request_times) >= RATE_LIMIT_MAX_REQUESTS:
+                return True
+            request_times.append(now)
+            return False
+
     async def receive_recorded_receipt(request: Request) -> JSONResponse:
         # Authenticate before accepting a producer receipt, so unauthenticated
         # bytes never enter the durable raw-receipt ledger.
         supplied = request.headers.get("authorization", "")
-        if not hmac.compare_digest(supplied, expected_authorization):
-            return JSONResponse({"ok": False, "error_code": "UNAUTHENTICATED"}, status_code=401)
         raw_body = await request.body()
-        if len(raw_body) > 262_144:
+        if len(raw_body) > MAX_BODY_BYTES:
             return JSONResponse({"ok": False, "error_code": "BODY_TOO_LARGE"}, status_code=413)
+        if live:
+            sanitized_body, auth_error = _strip_and_authenticate(raw_body, bearer_token)
+            if auth_error is not None:
+                return JSONResponse({"ok": False, "error_code": auth_error}, status_code=401)
+            raw_body = sanitized_body
+        elif not hmac.compare_digest(supplied, expected_authorization):
+            return JSONResponse({"ok": False, "error_code": "UNAUTHENTICATED"}, status_code=401)
+        if rate_limited():
+            return JSONResponse({"ok": False, "error_code": "RATE_LIMITED"}, status_code=429)
         sequence_error = _sequence_rejection(raw_body)
         if sequence_error is not None:
             return JSONResponse({"ok": False, "error_code": sequence_error}, status_code=422)
@@ -113,6 +172,11 @@ def create_case_ingress(
             )
         result = adapter.receive(raw_body, detection=detection)
         return JSONResponse(result.response(), status_code=result.http_status)
+
+    if live:
+        app.add_api_route(PUBLIC_CASE_INGRESS_PATH, receive_recorded_receipt, methods=["POST"])
+    else:
+        app.add_api_route(CASE_INGRESS_PATH, receive_recorded_receipt, methods=["POST"])
 
     return app
 
