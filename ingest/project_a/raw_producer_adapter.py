@@ -28,6 +28,8 @@ from project_a.case_contract import is_case_creation_event
 from project_a.section2_pipeline import OfflineSection2Pipeline, Section2PipelineError
 from project_a_analysis.schema import ensure_schema as ensure_analysis_schema
 from project_a_analysis.case_schema import ensure_case_schema
+from project_a.campaign_gate import consume as consume_campaign_slot
+from project_a.campaign_gate import ensure_schema as ensure_campaign_schema
 from project_a_analysis.store import enqueue_analysis_trigger
 
 from .config import ProjectAConfig
@@ -298,6 +300,7 @@ class ProjectARawProducerStore:
             )
             ensure_analysis_schema(conn, applied_at)
             ensure_case_schema(conn, applied_at)
+            ensure_campaign_schema(conn, applied_at)
             conn.execute(
                 "INSERT OR IGNORE INTO project_a_producer_adapter_meta(version,checksum) VALUES (?,?)",
                 (RAW_ADAPTER_SCHEMA_VERSION, RAW_ADAPTER_SCHEMA_CHECKSUM),
@@ -458,10 +461,11 @@ class ProjectARawProducerStore:
 
 
 class ProjectARawProducerAdapter:
-    def __init__(self, config: ProjectAConfig, *, clock: Clock | None = None):
+    def __init__(self, config: ProjectAConfig, *, clock: Clock | None = None, natural_ingress: bool = False):
         config.assert_safe()
         self.config = config
         self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.natural_ingress = natural_ingress
         self.store = ProjectARawProducerStore(
             config.database_path, applied_at=_iso(self.clock()),
         )
@@ -748,6 +752,13 @@ class ProjectARawProducerAdapter:
                                     "re-touch must advance both touch count and source time",
                                 )
                 if research_wake:
+                    if self.natural_ingress and not consume_campaign_slot(
+                        conn, ingest_id=ingest_id,
+                        event_id=event.canonical_event_id, consumed_at=received_at,
+                    ):
+                        research_wake = False
+                        case_result = {"campaign_blocked": True}
+                if research_wake:
                     request_document = pipeline.evidence_bundle_request.document()
                     analysis_evidence_request = request_document
                     request_bytes = canonical_json_bytes(request_document)
@@ -815,6 +826,8 @@ class ProjectARawProducerAdapter:
                         if case_result is not None and case_result.get("retouched")
                         else "LIQ_RESEARCH_DUPLICATE_EVIDENCE_SUPPRESSED"
                         if same_evidence_suppressed
+                        else "A_NATURAL_01_SLOT_UNAVAILABLE"
+                        if case_result is not None and case_result.get("campaign_blocked")
                         else "LIQ_RESEARCH_FAILED_CLOSED"
                         if event.data["producer_id"] == "LIQ_V2" and event.event == "LIQ_TOUCH"
                         else telemetry

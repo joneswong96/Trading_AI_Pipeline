@@ -130,7 +130,9 @@ def create_case_ingress(
     if not isinstance(bearer_token, str) or not bearer_token:
         raise CaseIngressIsolationError("enabled Case ingress requires a non-empty in-memory bearer value")
     target_path = require_case_database(database_path, surface="project_a_ingress") if live else _authorised_isolated_database(database_path)
-    adapter = ProjectARawProducerAdapter(ProjectAConfig(database_path=target_path), clock=clock)
+    adapter = ProjectARawProducerAdapter(
+        ProjectAConfig(database_path=target_path), clock=clock, natural_ingress=live,
+    )
     expected_authorization = "Bearer " + bearer_token
     request_times: deque[float] = deque()
     request_lock = Lock()
