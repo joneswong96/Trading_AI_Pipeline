@@ -1,0 +1,30 @@
+{
+  "schema": "project_a.liquidity_event/1.0",
+  "producer_id": "LIQ_V2",
+  "producer_revision": "9",
+  "event_id": "liqv3|LIQ_TOUCH|XAUUSD|5m|1782518400000|1",
+  "event": "LIQ_TOUCH",
+  "symbol": "XAUUSD",
+  "feed": "ICMARKETS",
+  "source_bar_time": "2026-07-28T06:00:00Z",
+  "confirmed": true,
+  "freshness_status": "FRESH",
+  "anchor_timeframe": "5m",
+  "side": "ASK",
+  "source_creation_identity": {
+    "source_family": "BODY_PIVOT",
+    "source_pivot_time": "2026-07-28T05:30:00Z",
+    "source_timeframe": "5"
+  },
+  "created_at_source": "2026-07-28T05:30:00Z",
+  "level_version": "1",
+  "level_price": "4048.25",
+  "market_price": "4048.10",
+  "tick_size": "0.01",
+  "grade": "PRIME",
+  "lifecycle": "HIT",
+  "mtf_confluence": 4,
+  "touch_count": 1,
+  "level_freshness_status": "FRESH",
+  "market_price_freshness_status": "FRESH"
+}

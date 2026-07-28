@@ -1,0 +1,635 @@
+//@version=6
+indicator("Liquidity Levels V3 — 5m Body × MTF Confluence", overlay=true, max_lines_count=300, max_labels_count=300, max_boxes_count=200)
+
+// ============================================================================
+// INPUTS
+// ============================================================================
+
+grpTf = "1. Timeframes + Pivots"
+anchorTf = input.timeframe("5", "Anchor timeframe", group=grpTf)
+htf1 = input.timeframe("15", "HTF 1", group=grpTf)
+htf2 = input.timeframe("30", "HTF 2", group=grpTf)
+htf3 = input.timeframe("60", "HTF 3", group=grpTf)
+useHtf1 = input.bool(true, "Enable HTF 1", group=grpTf)
+useHtf2 = input.bool(true, "Enable HTF 2", group=grpTf)
+useHtf3 = input.bool(true, "Enable HTF 3", group=grpTf)
+pivAnchor = input.int(6, "Anchor pivot length", minval=2, maxval=30, group=grpTf)
+pivHtf1 = input.int(5, "HTF 1 pivot length", minval=2, maxval=30, group=grpTf)
+pivHtf2 = input.int(4, "HTF 2 pivot length", minval=2, maxval=30, group=grpTf)
+pivHtf3 = input.int(3, "HTF 3 pivot length", minval=2, maxval=30, group=grpTf)
+
+grpAnchor = "2. 5m Anchor Levels"
+anchorMode = input.string("Body Edge", "Anchor source", options=["Body Edge", "Body Mid", "Wick Extreme"], group=grpAnchor)
+atrLen = input.int(14, "Anchor ATR length", minval=1, group=grpAnchor)
+mergeAtr = input.float(0.15, "Merge duplicate levels (ATR)", minval=0.0, step=0.05, group=grpAnchor)
+maxLevels = input.int(16, "Maximum stored 5m levels", minval=4, maxval=60, group=grpAnchor)
+clusterAtr = input.float(0.35, "Cluster distance (ATR)", minval=0.05, maxval=2.0, step=0.05, group=grpAnchor)
+display1Atr = input.float(12.0, "1/4 display range (ATR)", minval=1.0, step=0.5, group=grpAnchor)
+display2Atr = input.float(12.0, "2/4 display range (ATR)", minval=1.0, step=0.5, group=grpAnchor)
+display3Atr = input.float(20.0, "3/4 display range (ATR)", minval=1.0, step=0.5, group=grpAnchor)
+display4Atr = input.float(30.0, "4/4 display range (ATR)", minval=1.0, step=0.5, group=grpAnchor)
+
+grpZone = "3. HTF Zones + Confluence"
+maxZonesTf = input.int(16, "Maximum zones per HTF", minval=4, maxval=50, group=grpZone)
+zoneMaxAgeH = input.int(168, "HTF zone maximum age (hours)", minval=1, maxval=2160, group=grpZone)
+zoneBreakAtr = input.float(0.20, "HTF zone break buffer (ATR)", minval=0.0, step=0.05, group=grpZone)
+zoneBreakBars = input.int(2, "HTF zone break closes", minval=1, maxval=10, group=grpZone)
+confTolAtr = input.float(0.10, "Confluence tolerance (ATR)", minval=0.0, step=0.05, group=grpZone)
+minMtfShow = input.int(1, "Minimum MTF count to display", minval=1, maxval=4, group=grpZone)
+
+grpTouch = "4. Touch + Reaction"
+touchTolAtr = input.float(0.12, "Touch tolerance (ATR)", minval=0.01, step=0.01, group=grpTouch)
+resetAtr = input.float(0.60, "Distance required before next touch (ATR)", minval=0.10, step=0.05, group=grpTouch)
+deleteOnTouches = input.bool(false, "Delete level after too many touches", group=grpTouch)
+maxTouches = input.int(6, "Delete at touch count (when enabled)", minval=2, maxval=20, group=grpTouch)
+weakAtTouch = input.int(3, "Show as weak from touch", minval=2, maxval=9, group=grpTouch)
+levelBreakAtr = input.float(0.25, "5m level break buffer (ATR)", minval=0.0, step=0.05, group=grpTouch)
+levelBreakBars = input.int(2, "5m level break closes", minval=1, maxval=10, group=grpTouch)
+approachAtr = input.float(1.25, "Approach distance (ATR)", minval=0.1, step=0.05, group=grpTouch)
+rejectAtr = input.float(0.15, "Reject close distance (ATR)", minval=0.0, step=0.05, group=grpTouch)
+reactionBars = input.int(4, "Reaction tracking bars after touch", minval=1, maxval=20, group=grpTouch)
+
+grpVis = "5. Visual"
+labelMode = input.string("Major only", "Label mode", options=["Major only", "All", "Off"], group=grpVis)
+showFirstTouchArrow = input.bool(true, "Show arrow on first touch", group=grpVis)
+firstTouchArrowOffsetAtr = input.float(0.20, "First-touch arrow offset (ATR)", minval=0.0, step=0.05, group=grpVis)
+firstTouchArrowSizeInput = input.string("Tiny", "First-touch arrow size", options=["Tiny", "Small", "Normal", "Large", "Huge"], group=grpVis)
+
+firstTouchArrowSize = switch firstTouchArrowSizeInput
+    "Tiny" => size.tiny
+    "Small" => size.small
+    "Normal" => size.normal
+    "Huge" => size.huge
+    => size.large
+
+lowConfTrans = input.int(0, "1/4 line transparency", minval=0, maxval=95, group=grpVis)
+showOnlyBest = input.bool(false, "Show only the best level", group=grpVis)
+showDashboard = input.bool(true, "Show compact dashboard", group=grpVis)
+dashPos = input.string("Bottom Right", "Dashboard position", options=["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group=grpVis)
+lineWidth2 = input.int(1, "2/4 line width", minval=1, maxval=4, group=grpVis)
+lineWidth3 = input.int(2, "3/4 line width", minval=1, maxval=5, group=grpVis)
+lineWidth4 = input.int(4, "4/4 line width", minval=1, maxval=6, group=grpVis)
+colAsk = input.color(color.new(color.red, 0), "ASK color", group=grpVis)
+colBid = input.color(color.new(color.lime, 0), "BID color", group=grpVis)
+colThree = input.color(color.new(color.purple, 0), "3/4 color", group=grpVis)
+colFour = input.color(color.new(color.yellow, 0), "4/4 color", group=grpVis)
+colWeak = input.color(color.new(color.gray, 15), "Weak level color", group=grpVis)
+labelBg = input.color(color.new(color.black, 20), "Label background", group=grpVis)
+
+// Internal transparent fallback only; overlap boxes are disabled.
+color overlapColor = color.new(color.yellow, 100)
+
+grpAlert = "6. Alerts"
+enableAlerts = input.bool(true, "Enable alert() messages", group=grpAlert)
+singleAlertMode = input.bool(true, "Single alert mode — TOUCH only", group=grpAlert)
+alertReady = input.bool(false, "Alert when a new level becomes visible", group=grpAlert)
+alertTouch = input.bool(true, "Alert on touch", group=grpAlert)
+alertReject = input.bool(false, "Alert on rejection", group=grpAlert)
+alertBreak = input.bool(false, "Alert on break", group=grpAlert)
+alertPrime = input.bool(false, "Alert when full-MTF prime level is hit", group=grpAlert)
+alertTest = input.bool(false, "Send one test alert", group=grpAlert)
+
+// Enter this manually through the indicator settings.
+// Never hard-code the live value into the Pine source.
+projectAAuth = input.string("", "Project A auth", group=grpAlert, tooltip="Enter manually. Never hard-code, publish, screenshot, or commit this value.")
+bool projectAAuthReady = str.length(projectAAuth) > 0
+
+// ============================================================================
+// TYPES
+// ============================================================================
+
+type Zone
+    float lo
+    float hi
+    bool isAsk
+    int pivotTime
+    int breakCount
+    bool broken
+
+type Lvl
+    float price
+    bool isAsk
+    int bornTime
+    int touches
+    bool armed
+    int breakCount
+    bool broken
+    int lastTouchBar
+    int conf
+    bool c1
+    bool c2
+    bool c3
+    float overlapLo
+    float overlapHi
+    bool clusterWinner
+    bool readyAlerted
+    string state
+    line ln
+    label lb
+    box bx
+
+var array<Zone> zones1 = array.new<Zone>()
+var array<Zone> zones2 = array.new<Zone>()
+var array<Zone> zones3 = array.new<Zone>()
+var array<Lvl> levels = array.new<Lvl>()
+
+atr = ta.atr(atrLen)
+int totalTf = 1 + (useHtf1 ? 1 : 0) + (useHtf2 ? 1 : 0) + (useHtf3 ? 1 : 0)
+bool chartTfOk = timeframe.in_seconds() == timeframe.in_seconds(anchorTf)
+
+// ============================================================================
+// CONFIRMED PIVOT PACK
+// Wick detects the pivot. Body values define the tradable anchor / HTF zone.
+// ============================================================================
+
+f_pack(int len) =>
+    float ph = ta.pivothigh(high, len, len)
+    float pl = ta.pivotlow(low, len, len)
+    float hEdge = not na(ph) ? math.max(open[len], close[len]) : na
+    float hMid = not na(ph) ? (open[len] + close[len]) / 2.0 : na
+    float hWick = not na(ph) ? high[len] : na
+    int hTime = not na(ph) ? time[len] : na
+    float lEdge = not na(pl) ? math.min(open[len], close[len]) : na
+    float lMid = not na(pl) ? (open[len] + close[len]) / 2.0 : na
+    float lWick = not na(pl) ? low[len] : na
+    int lTime = not na(pl) ? time[len] : na
+    [hEdge, hMid, hWick, hTime, lEdge, lMid, lWick, lTime]
+
+[aHE, aHM, aHW, aHT, aLE, aLM, aLW, aLT] = request.security(syminfo.tickerid, anchorTf, f_pack(pivAnchor), lookahead=barmerge.lookahead_off)
+[z1HE, z1HM, z1HW, z1HT, z1LE, z1LM, z1LW, z1LT] = request.security(syminfo.tickerid, htf1, f_pack(pivHtf1), lookahead=barmerge.lookahead_off)
+[z2HE, z2HM, z2HW, z2HT, z2LE, z2LM, z2LW, z2LT] = request.security(syminfo.tickerid, htf2, f_pack(pivHtf2), lookahead=barmerge.lookahead_off)
+[z3HE, z3HM, z3HW, z3HT, z3LE, z3LM, z3LW, z3LT] = request.security(syminfo.tickerid, htf3, f_pack(pivHtf3), lookahead=barmerge.lookahead_off)
+
+f_anchor(float edge, float mid, float wick) =>
+    anchorMode == "Body Edge" ? edge : anchorMode == "Body Mid" ? mid : wick
+
+// ============================================================================
+// ZONE MANAGEMENT
+// ============================================================================
+
+f_addZone(array<Zone> zs, float bodyEdge, float wick, bool isAsk, int pTime) =>
+    if not na(bodyEdge) and not na(wick) and not na(pTime)
+        bool exists = false
+
+        if zs.size() > 0
+            for i = 0 to zs.size() - 1
+                Zone z = zs.get(i)
+
+                if z.pivotTime == pTime and z.isAsk == isAsk
+                    exists := true
+                    break
+
+        if not exists
+            float lo = math.min(bodyEdge, wick)
+            float hi = math.max(bodyEdge, wick)
+            zs.unshift(Zone.new(lo, hi, isAsk, pTime, 0, false))
+
+            if zs.size() > maxZonesTf
+                zs.pop()
+
+f_updateZones(array<Zone> zs) =>
+    if zs.size() > 0
+        for i = zs.size() - 1 to 0
+            Zone z = zs.get(i)
+            bool beyond = z.isAsk ? close > z.hi + atr * zoneBreakAtr : close < z.lo - atr * zoneBreakAtr
+
+            if barstate.isconfirmed
+                z.breakCount := beyond ? z.breakCount + 1 : 0
+
+                if z.breakCount >= zoneBreakBars
+                    z.broken := true
+
+            bool tooOld = time - z.pivotTime > zoneMaxAgeH * 60 * 60 * 1000
+
+            if z.broken or tooOld
+                zs.remove(i)
+
+f_match(array<Zone> zs, float p, bool isAsk, float tolerance) =>
+    bool hit = false
+    float bestLo = na
+    float bestHi = na
+    float bestWidth = 1e10
+
+    if zs.size() > 0
+        for i = 0 to zs.size() - 1
+            Zone z = zs.get(i)
+            float width = z.hi - z.lo
+            bool inside = not z.broken and z.isAsk == isAsk and p >= z.lo - tolerance and p <= z.hi + tolerance
+
+            if inside and width < bestWidth
+                hit := true
+                bestLo := z.lo
+                bestHi := z.hi
+                bestWidth := width
+
+    [hit, bestLo, bestHi]
+
+var int lastZ1H = na
+var int lastZ1L = na
+var int lastZ2H = na
+var int lastZ2L = na
+var int lastZ3H = na
+var int lastZ3L = na
+
+if useHtf1
+    if not na(z1HT) and (na(lastZ1H) or z1HT != lastZ1H)
+        f_addZone(zones1, z1HE, z1HW, true, z1HT)
+        lastZ1H := z1HT
+
+    if not na(z1LT) and (na(lastZ1L) or z1LT != lastZ1L)
+        f_addZone(zones1, z1LE, z1LW, false, z1LT)
+        lastZ1L := z1LT
+
+if useHtf2
+    if not na(z2HT) and (na(lastZ2H) or z2HT != lastZ2H)
+        f_addZone(zones2, z2HE, z2HW, true, z2HT)
+        lastZ2H := z2HT
+
+    if not na(z2LT) and (na(lastZ2L) or z2LT != lastZ2L)
+        f_addZone(zones2, z2LE, z2LW, false, z2LT)
+        lastZ2L := z2LT
+
+if useHtf3
+    if not na(z3HT) and (na(lastZ3H) or z3HT != lastZ3H)
+        f_addZone(zones3, z3HE, z3HW, true, z3HT)
+        lastZ3H := z3HT
+
+    if not na(z3LT) and (na(lastZ3L) or z3LT != lastZ3L)
+        f_addZone(zones3, z3LE, z3LW, false, z3LT)
+        lastZ3L := z3LT
+
+f_updateZones(zones1)
+f_updateZones(zones2)
+f_updateZones(zones3)
+
+// ============================================================================
+// 5m LEVEL MANAGEMENT
+// ============================================================================
+
+f_deleteVisual(Lvl lv) =>
+    if not na(lv.ln)
+        line.delete(lv.ln)
+        lv.ln := na
+
+    if not na(lv.lb)
+        label.delete(lv.lb)
+        lv.lb := na
+
+    if not na(lv.bx)
+        box.delete(lv.bx)
+        lv.bx := na
+
+f_existsLevel(float p, bool isAsk) =>
+    bool exists = false
+
+    if levels.size() > 0
+        for i = 0 to levels.size() - 1
+            Lvl lv = levels.get(i)
+
+            if lv.isAsk == isAsk and math.abs(lv.price - p) <= atr * mergeAtr
+                exists := true
+                break
+
+    exists
+
+f_addLevel(float p, bool isAsk, int pTime) =>
+    if not na(p) and not na(pTime) and not f_existsLevel(p, isAsk)
+        bool initiallyArmed = math.abs(close - p) >= atr * resetAtr
+        levels.unshift(Lvl.new(p, isAsk, pTime, 0, initiallyArmed, 0, false, na, 1, false, false, false, na, na, true, false, "IDLE", na, na, na))
+
+        if levels.size() > maxLevels
+            Lvl old = levels.pop()
+            f_deleteVisual(old)
+
+var int lastAnchorH = na
+var int lastAnchorL = na
+
+float anchorHigh = f_anchor(aHE, aHM, aHW)
+float anchorLow = f_anchor(aLE, aLM, aLW)
+
+if not na(aHT) and (na(lastAnchorH) or aHT != lastAnchorH)
+    f_addLevel(anchorHigh, true, aHT)
+    lastAnchorH := aHT
+
+if not na(aLT) and (na(lastAnchorL) or aLT != lastAnchorL)
+    f_addLevel(anchorLow, false, aLT)
+    lastAnchorL := aLT
+
+f_lineColor(Lvl lv) =>
+    color base = lv.isAsk ? colAsk : colBid
+    color c = lv.conf >= totalTf ? colFour : lv.conf >= 3 ? colThree : lv.conf == 2 ? base : color.new(base, lowConfTrans)
+    lv.touches >= weakAtTouch ? colWeak : c
+
+f_lineWidth(Lvl lv) =>
+    lv.conf >= totalTf ? lineWidth4 : lv.conf >= 3 ? lineWidth3 : lineWidth2
+
+f_grade(Lvl lv) =>
+    lv.touches >= weakAtTouch ? "WEAK" : lv.conf >= totalTf and lv.touches <= 2 ? "PRIME" : "VALID"
+
+f_displayLimit(int conf) =>
+    conf >= 4 ? display4Atr : conf == 3 ? display3Atr : conf == 2 ? display2Atr : display1Atr
+
+f_touchBonus(int touches) =>
+    touches <= 0 ? 20 : touches == 1 ? 15 : touches == 2 ? 5 : -15 - math.max(touches - 3, 0) * 3
+
+f_clusterScore(Lvl lv) =>
+    float reactionBonus = lv.state == "REJECT" ? 10.0 : lv.state == "HIT" ? 5.0 : 0.0
+    lv.conf * 100.0 + f_touchBonus(lv.touches) + reactionBonus
+
+// Canonical Project A producer envelope. Product identity is an authorized
+// immutable contract constant; event/bar/level values remain Pine-authored.
+f_eventId(string eventName, Lvl lv) =>
+    "liqv3|" + eventName + "|XAUUSD|5m|" + str.tostring(lv.bornTime) + "|" + str.tostring(lv.touches)
+
+f_lifecycle(string eventName) =>
+    eventName == "LIQ_APPROACH" ? "APPROACH" : eventName == "LIQ_TOUCH" ? "HIT" : eventName == "LIQ_REJECT" ? "REJECT" : eventName == "LIQ_BREAK" ? "BREAK" : "INVALIDATED"
+
+f_sourceFamily() =>
+    anchorMode == "Wick Extreme" ? "WICK_PIVOT" : "BODY_PIVOT"
+
+f_alertJson(string eventName, Lvl lv) =>
+    string prefix = '{"__project_a_auth":"' + projectAAuth + '","schema":"project_a.liquidity_event/1.0","producer_id":"LIQ_V2","producer_revision":"9","event_id":"' + f_eventId(eventName, lv) + '","event":"' + eventName + '","symbol":"XAUUSD","feed":"ICMARKETS","source_bar_time":"' + str.format_time(time, "yyyy-MM-dd'T'HH:mm:ss'Z'", "UTC+0") + '","confirmed":' + str.tostring(barstate.isconfirmed) + ',"freshness_status":"FRESH","anchor_timeframe":"5m","side":"' + (lv.isAsk ? "ASK" : "BID") + '",'
+    string identity = '"source_creation_identity":{"source_family":"' + f_sourceFamily() + '","source_pivot_time":"' + str.format_time(lv.bornTime, "yyyy-MM-dd'T'HH:mm:ss'Z'", "UTC+0") + '","source_timeframe":"' + anchorTf + '"},"created_at_source":"' + str.format_time(lv.bornTime, "yyyy-MM-dd'T'HH:mm:ss'Z'", "UTC+0") + '",'
+    string values = '"level_version":"1","level_price":' + str.tostring(lv.price) + ',"market_price":' + str.tostring(close) + ',"tick_size":' + str.tostring(syminfo.mintick) + ',"grade":"' + f_grade(lv) + '","lifecycle":"' + f_lifecycle(eventName) + '","mtf_confluence":' + str.tostring(lv.conf) + ',"touch_count":' + str.tostring(lv.touches) + ',"level_freshness_status":"FRESH","market_price_freshness_status":"FRESH"}'
+    prefix + identity + values
+
+// ============================================================================
+// UPDATE, SCORE, DRAW
+// ============================================================================
+
+int pickIdx = -1
+float pickScore = -1e10
+
+if levels.size() > 0
+    for i = levels.size() - 1 to 0
+        Lvl lv = levels.get(i)
+        float tol = atr * confTolAtr
+
+        [m1, lo1, hi1] = f_match(zones1, lv.price, lv.isAsk, tol)
+        [m2, lo2, hi2] = f_match(zones2, lv.price, lv.isAsk, tol)
+        [m3, lo3, hi3] = f_match(zones3, lv.price, lv.isAsk, tol)
+
+        lv.c1 := useHtf1 and m1
+        lv.c2 := useHtf2 and m2
+        lv.c3 := useHtf3 and m3
+        lv.conf := 1 + (lv.c1 ? 1 : 0) + (lv.c2 ? 1 : 0) + (lv.c3 ? 1 : 0)
+
+        float ovLo = na
+        float ovHi = na
+
+        if lv.c1
+            ovLo := lo1
+            ovHi := hi1
+
+        if lv.c2
+            ovLo := na(ovLo) ? lo2 : math.max(ovLo, lo2)
+            ovHi := na(ovHi) ? hi2 : math.min(ovHi, hi2)
+
+        if lv.c3
+            ovLo := na(ovLo) ? lo3 : math.max(ovLo, lo3)
+            ovHi := na(ovHi) ? hi3 : math.min(ovHi, hi3)
+
+        lv.overlapLo := ovLo
+        lv.overlapHi := ovHi
+
+        float touchTol = atr * touchTolAtr
+        float dist = math.abs(close - lv.price)
+        bool hitsLevel = high >= lv.price - touchTol and low <= lv.price + touchTol
+        string previousState = lv.state
+
+        if barstate.isconfirmed
+            bool beyond = lv.isAsk ? close > lv.price + atr * levelBreakAtr : close < lv.price - atr * levelBreakAtr
+            lv.breakCount := beyond ? lv.breakCount + 1 : 0
+
+            if lv.breakCount >= levelBreakBars
+                lv.broken := true
+
+            if lv.armed and hitsLevel and not lv.broken
+                lv.touches += 1
+                lv.lastTouchBar := bar_index
+                lv.armed := false
+
+                if showFirstTouchArrow and lv.touches == 1 and lv.clusterWinner
+                    color arrowColor = f_lineColor(lv)
+                    float arrowY = lv.isAsk ? high + atr * firstTouchArrowOffsetAtr : low - atr * firstTouchArrowOffsetAtr
+                    label.new(time, arrowY, "", xloc=xloc.bar_time, style=lv.isAsk ? label.style_triangledown : label.style_triangleup, color=arrowColor, textcolor=arrowColor, size=firstTouchArrowSize)
+
+                if enableAlerts and projectAAuthReady and alertTouch
+                    alert(f_alertJson("LIQ_TOUCH", lv), alert.freq_once_per_bar_close)
+
+                if enableAlerts and projectAAuthReady and not singleAlertMode and alertPrime and lv.conf >= totalTf and lv.touches <= 2
+                    // PRIME_HIT is not a canonical producer event and is
+                    // intentionally not emitted in the Project A contract.
+
+            else if not lv.armed and dist >= atr * resetAtr
+                lv.armed := true
+
+        if lv.broken
+            lv.state := "BREAK"
+
+        else if not na(lv.lastTouchBar) and bar_index - lv.lastTouchBar <= reactionBars
+            bool rejected = lv.isAsk ? close < lv.price - atr * rejectAtr : close > lv.price + atr * rejectAtr
+            lv.state := rejected ? "REJECT" : "HIT"
+
+        else if dist <= atr * approachAtr
+            lv.state := "APPROACH"
+
+        else
+            lv.state := "IDLE"
+
+        if enableAlerts and projectAAuthReady and not singleAlertMode and barstate.isconfirmed and lv.state != previousState
+            if lv.state == "REJECT" and alertReject
+                alert(f_alertJson("LIQ_REJECT", lv), alert.freq_once_per_bar_close)
+
+            if lv.state == "BREAK" and alertBreak
+                alert(f_alertJson("LIQ_BREAK", lv), alert.freq_once_per_bar_close)
+
+        bool expired = lv.broken or (deleteOnTouches and lv.touches >= maxTouches)
+
+        if expired
+            f_deleteVisual(lv)
+            levels.remove(i)
+            continue
+
+        bool visible = lv.conf >= minMtfShow and dist <= atr * f_displayLimit(lv.conf)
+        bool overlapValid = false
+
+        if visible
+            color lc = f_lineColor(lv)
+            int lw = f_lineWidth(lv)
+
+            if na(lv.ln)
+                lv.ln := line.new(lv.bornTime, lv.price, time, lv.price, xloc=xloc.bar_time, color=lc, width=lw)
+
+            line.set_x2(lv.ln, time)
+            line.set_y1(lv.ln, lv.price)
+            line.set_y2(lv.ln, lv.price)
+            line.set_color(lv.ln, lc)
+            line.set_width(lv.ln, lw)
+
+            string labelText = (lv.isAsk ? "ASK" : "BID") + " · " + str.tostring(lv.conf) + "/" + str.tostring(totalTf) + " · T" + str.tostring(lv.touches)
+            bool allowLabel = labelMode == "All" or (labelMode == "Major only" and lv.conf >= 3)
+
+            if allowLabel
+                if na(lv.lb)
+                    lv.lb := label.new(time, lv.price, labelText, xloc=xloc.bar_time, style=label.style_label_left, color=labelBg, textcolor=lc, size=size.small)
+
+                label.set_x(lv.lb, time)
+                label.set_y(lv.lb, lv.price)
+                label.set_text(lv.lb, labelText)
+                label.set_style(lv.lb, label.style_label_left)
+                label.set_textcolor(lv.lb, lc)
+                label.set_color(lv.lb, labelBg)
+
+            else if not na(lv.lb)
+                label.delete(lv.lb)
+                lv.lb := na
+
+            if overlapValid
+                if na(lv.bx)
+                    lv.bx := box.new(lv.bornTime, lv.overlapHi, time, lv.overlapLo, xloc=xloc.bar_time, bgcolor=overlapColor, border_color=color.new(lc, 75))
+
+                box.set_right(lv.bx, time)
+                box.set_top(lv.bx, lv.overlapHi)
+                box.set_bottom(lv.bx, lv.overlapLo)
+                box.set_bgcolor(lv.bx, overlapColor)
+                box.set_border_color(lv.bx, color.new(lc, 75))
+
+            else if not na(lv.bx)
+                box.delete(lv.bx)
+                lv.bx := na
+
+        else
+            f_deleteVisual(lv)
+
+        if visible
+            float stateBonus = lv.state == "HIT" ? 25 : lv.state == "REJECT" ? 35 : lv.state == "APPROACH" ? 15 : 0
+            float score = lv.conf * 100.0 - lv.touches * 12.0 - dist / math.max(atr, syminfo.mintick) * 5.0 + stateBonus
+
+            if score > pickScore
+                pickScore := score
+                pickIdx := i
+
+// ============================================================================
+// ADAPTIVE CLUSTERING — NON-MAXIMUM SUPPRESSION
+// Same-side nearby levels compete; the highest-scoring real Body Level wins.
+// No synthetic average price is created.
+// ============================================================================
+
+if levels.size() > 0
+    float clusterDistance = atr * clusterAtr
+
+    for i = 0 to levels.size() - 1
+        Lvl a = levels.get(i)
+        bool winner = not a.broken
+        float scoreA = f_clusterScore(a)
+
+        if winner and levels.size() > 1
+            for j = 0 to levels.size() - 1
+                if i != j
+                    Lvl b = levels.get(j)
+                    bool nearby = not b.broken and a.isAsk == b.isAsk and math.abs(a.price - b.price) <= clusterDistance
+
+                    if nearby
+                        float scoreB = f_clusterScore(b)
+                        bool bWins = scoreB > scoreA or (scoreB == scoreA and b.bornTime > a.bornTime)
+
+                        if bWins
+                            winner := false
+                            break
+
+        a.clusterWinner := winner
+
+        if not winner
+            f_deleteVisual(a)
+
+// ============================================================================
+// LEVEL-READY + ONE-SHOT TEST ALERTS
+// Historical levels are marked as seen without backfilling the Alert Log.
+// New realtime cluster winners trigger LEVEL_READY once.
+// ============================================================================
+
+if levels.size() > 0
+    for i = 0 to levels.size() - 1
+        Lvl readyLv = levels.get(i)
+        float readyDist = math.abs(close - readyLv.price)
+        bool readyNow = readyLv.clusterWinner and not readyLv.broken and readyLv.conf >= minMtfShow and readyDist <= atr * f_displayLimit(readyLv.conf)
+
+        if readyNow and not readyLv.readyAlerted
+            if enableAlerts and projectAAuthReady and not singleAlertMode and alertReady and barstate.isrealtime and barstate.isconfirmed
+                alert(f_alertJson("LIQ_APPROACH", readyLv), alert.freq_once_per_bar_close)
+
+            readyLv.readyAlerted := true
+
+var bool testAlertSent = false
+
+if not alertTest
+    testAlertSent := false
+
+if enableAlerts and projectAAuthReady and alertTest and not testAlertSent and barstate.isrealtime and barstate.isconfirmed
+    // TEST is a local validation gate only. It deliberately emits no alert,
+    // so it cannot create a receipt, Case, or consume A-NATURAL-01.
+    testAlertSent := true
+
+// ============================================================================
+// FINAL SELECTION — RANK CLUSTER WINNERS FOR DASHBOARD
+// ============================================================================
+
+pickIdx := -1
+pickScore := -1e10
+
+if levels.size() > 0
+    for j = 0 to levels.size() - 1
+        Lvl candidate = levels.get(j)
+        float candidateDist = math.abs(close - candidate.price)
+        bool candidateVisible = candidate.clusterWinner and not candidate.broken and (not deleteOnTouches or candidate.touches < maxTouches) and candidate.conf >= minMtfShow and candidateDist <= atr * f_displayLimit(candidate.conf)
+
+        if candidateVisible
+            float candidateStateBonus = candidate.state == "HIT" ? 25 : candidate.state == "REJECT" ? 35 : candidate.state == "APPROACH" ? 15 : 0
+            float candidateScore = candidate.conf * 100.0 - candidate.touches * 12.0 - candidateDist / math.max(atr, syminfo.mintick) * 5.0 + candidateStateBonus
+
+            if candidateScore > pickScore
+                pickScore := candidateScore
+                pickIdx := j
+
+if showOnlyBest and levels.size() > 0
+    for j = 0 to levels.size() - 1
+        if j != pickIdx
+            Lvl hidden = levels.get(j)
+            f_deleteVisual(hidden)
+
+// ============================================================================
+// COMPACT DASHBOARD
+// ============================================================================
+
+f_pos() =>
+    switch dashPos
+        "Top Right" => position.top_right
+        "Top Left" => position.top_left
+        "Bottom Left" => position.bottom_left
+        => position.bottom_right
+
+var table dash = table.new(position.bottom_right, 2, 2, border_width=1)
+
+if barstate.islast and showDashboard
+    table.delete(dash)
+    dash := table.new(f_pos(), 2, 2, border_width=1)
+
+    string mtfText = "—"
+    string reactionText = chartTfOk ? "WAIT" : "⚠ CHART ≠ " + anchorTf
+    color mtfBg = color.new(color.black, 25)
+    color reactionBg = chartTfOk ? color.new(color.gray, 35) : color.new(color.orange, 10)
+
+    if pickIdx >= 0 and pickIdx < levels.size()
+        Lvl pk = levels.get(pickIdx)
+        mtfText := (pk.isAsk ? "ASK · " : "BID · ") + str.tostring(pk.conf) + "/" + str.tostring(totalTf) + " · " + f_grade(pk)
+        reactionText := pk.state
+
+        color pc = f_lineColor(pk)
+        mtfBg := color.new(pc, 55)
+        reactionBg := pk.state == "REJECT" ? color.new(color.green, 45) : pk.state == "BREAK" ? color.new(color.red, 35) : pk.state == "HIT" ? color.new(color.orange, 35) : color.new(color.gray, 35)
+
+    table.cell(dash, 0, 0, "MTF Liquidity", text_color=color.white, bgcolor=color.new(color.black, 10), text_size=size.small)
+    table.cell(dash, 1, 0, mtfText, text_color=color.white, bgcolor=mtfBg, text_size=size.small)
+    table.cell(dash, 0, 1, "Reaction", text_color=color.white, bgcolor=color.new(color.black, 10), text_size=size.small)
+    table.cell(dash, 1, 1, reactionText, text_color=color.white, bgcolor=reactionBg, text_size=size.small)
