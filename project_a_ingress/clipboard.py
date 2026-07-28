@@ -99,8 +99,10 @@ def put_text(value: str, *, api: ClipboardApi | None = None) -> None:
         if not address:
             raise ClipboardError("clipboard lock failed")
         ctypes.memmove(address, encoded, len(encoded))
-        if not clipboard.unlock(handle):
-            raise ClipboardError("clipboard unlock failed")
+        # GlobalUnlock returns FALSE when the final lock count reaches zero;
+        # that is the normal successful result.  The API's last-error value is
+        # not a safe disclosure surface, so no error text is propagated.
+        clipboard.unlock(handle)
         if not clipboard.set_data(handle):
             raise ClipboardError("clipboard transfer failed")
         transferred = True
