@@ -417,10 +417,6 @@ if levels.size() > 0
                 if enableAlerts and projectAAuthReady and alertTouch
                     alert(f_alertJson("LIQ_TOUCH", lv), alert.freq_once_per_bar_close)
 
-                if enableAlerts and projectAAuthReady and not singleAlertMode and alertPrime and lv.conf >= totalTf and lv.touches <= 2
-                    // PRIME_HIT is not a canonical producer event and is
-                    // intentionally not emitted in the Project A contract.
-
             else if not lv.armed and dist >= atr * resetAtr
                 lv.armed := true
 
