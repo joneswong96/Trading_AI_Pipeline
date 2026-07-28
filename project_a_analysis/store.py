@@ -20,7 +20,7 @@ from project_a.product_contract import (
     TRAJECTORY_FIELDS, trajectory_template, validate_analysis_result, with_result_availability,
 )
 
-from .capability import PENDING_1M_CAPABILITIES, degraded_evidence_gate, evidence_capabilities
+from .capability import degraded_evidence_gate, evidence_capabilities
 from .case_schema import ensure_case_schema
 from .schema import ensure_schema
 from .story_memory import build_story_memory
@@ -1692,7 +1692,7 @@ class AnalysisStore:
         from project_a_capture_service.plans import E1_READ_IDS
 
         status = evidence_capabilities(E1_READ_IDS)
-        return {**status, "pending_1m_capabilities": list(PENDING_1M_CAPABILITIES)}
+        return status
 
     def latest_story_state(self, story_id: str) -> dict | None:
         conn = self.database.connect()

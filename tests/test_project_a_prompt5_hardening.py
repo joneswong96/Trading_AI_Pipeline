@@ -144,19 +144,21 @@ def test_sweep_failure_is_durable_and_later_work_continues(tmp_path, monkeypatch
 # ---------------------------------------------------------------------------
 # PART C — pending-1m degraded gate (items 9-13)
 # ---------------------------------------------------------------------------
-def test_missing_1m_capabilities_are_explicit():
+def test_optional_1m_capabilities_are_explicit():
     caps = evidence_capabilities(E1_READ_IDS)
-    assert caps["degraded"] is True
-    assert caps["missing_capabilities"] == ["EXP_1M_NUMERIC", "MACD_1M_NUMERIC"]
-    assert caps["pending_source"] == "PENDING_DEDICATED_1M_NUMERIC_SOURCE"
+    assert caps["degraded"] is False
+    assert caps["missing_capabilities"] == []
+    assert caps["optional_missing_capabilities"] == ["EXP_1M_NUMERIC", "MACD_1M_NUMERIC"]
+    assert caps["pending_source"] == "OPTIONAL_FUTURE_1M_NUMERIC_CONTEXT"
 
 
 @pytest.mark.parametrize("raw_grade,raw_decision", [("A+", "IN"), ("A", "IN"), ("B+", "IN")])
-def test_missing_macd_1m_preserves_grade_and_blocks_entry(raw_grade, raw_decision):
+def test_optional_1m_context_does_not_degrade_current_gate(raw_grade, raw_decision):
     caps = evidence_capabilities(E1_READ_IDS)
     gate = degraded_evidence_gate({"grade": raw_grade, "entry_decision": raw_decision}, caps)
-    assert gate["effective_grade"] == raw_grade and gate["effective_entry_decision"] == "WAIT"
-    assert gate["capped"] is True and "MACD_1M_NUMERIC" in gate["cap_reason"]
+    assert gate["effective_grade"] == raw_grade
+    assert gate["effective_entry_decision"] == raw_decision
+    assert gate["capped"] is False
 
 
 def test_provider_output_cannot_override_the_cap(tmp_path, monkeypatch):
@@ -198,7 +200,7 @@ def test_every_distinct_e1_counts_under_degraded_evidence(tmp_path):
         assert worker.tick()["processed"] == 1
     case = store.active_cases(at=clock.value)[0]
     assert [p["e1_count"] for p in store.case_renko_projections(case["case_id"])] == [1, 2, 3]
-    assert store.capability_status()["degraded"] is True
+    assert store.capability_status()["degraded"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -307,8 +309,8 @@ def test_console_health_is_deterministic_and_secret_free(tmp_path):
     first = console.health()
     second = console.health()
     assert first == second                                          # deterministic for a fixed now
-    assert first["overall"] == "DEGRADED"                           # pending 1m -> never HEALTHY
-    assert first["capability_1m"]["health"] == "DEGRADED"
+    assert first["overall"] == "UNKNOWN"                         # no worker heartbeat in this isolated harness
+    assert first["capability_1m"]["health"] == "HEALTHY"
     assert first["trading_boundaries"]["broker_enabled"] is False
     assert first["trading_boundaries"]["order_enabled"] is False
     blob = str(first).lower()
@@ -331,7 +333,7 @@ def test_console_cases_case_quarantine_jobs_audit(tmp_path):
     detail = console.case(case_id)
     assert detail["immutable_baseline"] is not None
     assert detail["jones_closure"]["closing_authority"] == "JONES_ENTERED_OR_SKIPPED_ONLY"
-    assert detail["capability_gate"]["evidence_status"] == "DEGRADED_EVIDENCE"
+    assert detail["capability_gate"]["evidence_status"] == "COMPLETE_EVIDENCE"
     quarantine = console.quarantine()
     assert "counters" in quarantine and "observations" in quarantine
     jobs = console.jobs(stage="E1_DELTA")

@@ -152,13 +152,11 @@ before the first call.
   is recorded durably (`project_a_quarantine_sweep_health`) and returned, never
   raised — later work continues. Counters: pending reorder, projected, orphaned,
   oldest pending age, last successful sweep, last sweep failure.
-- **Degraded-evidence gate:** while MACD 1m / EXP 1m are
-  `PENDING_DEDICATED_1M_NUMERIC_SOURCE`, the deterministic gate preserves the
-  canonical Opportunity Grade but blocks an `IN` Entry Decision to `WAIT`.
-  Baseline always remains `E1_REQUIRED` / `WAIT`; missing, stale, ambiguous, or
-  delayed Evidence also fails closed to `WAIT`. The audit records the entry block
-  and missing capabilities. No fabrication, no volume-pane / port-4999 /
-  other-layout fallback.
+- **Optional future 1m context:** MACD 1m / EXP 1m remain explicitly absent
+  when the approved mixed layout cannot provide them. Capability contract 1.1
+  does not treat them as a mandatory gate. Missing, stale, ambiguous, or delayed
+  genuinely required Evidence still fails closed to `WAIT`. No fabrication, no
+  volume-pane / port-4999 / other-layout fallback.
 - **Scalable Story Memory:** no 128-analysis hard stop. Each provider request
   carries the immutable baseline, latest materialised state, current delta, a
   complete chain manifest (every E1 count + identity + Opportunity Grade/Entry Decision),
@@ -173,8 +171,7 @@ before the first call.
 
 - Not deployed, not Operating; provider, writers, broker, MT5, and orders remain
   disabled by default; no external outputs are active.
-- MACD 1m and EXP 1m numeric evidence remain
-  `PENDING_DEDICATED_1M_NUMERIC_SOURCE` (see
+- MACD 1m and EXP 1m numeric evidence remain optional future context (see
   [PENDING_1M_NUMERIC_SOURCE_V1](PENDING_1M_NUMERIC_SOURCE_V1.md)).
 - The analysis schema adds tables additively; a database carrying an earlier
   unreleased checksum fails closed and must be recreated before activation (no

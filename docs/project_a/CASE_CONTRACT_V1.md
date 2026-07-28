@@ -16,8 +16,8 @@ observation/projection, and restart-safe 10-second reorder recovery are
 implemented. Operational hardening (Prompt 5) adds: a machine-enforced Python
 3.11 floor (see [PYTHON_RUNTIME_POLICY](PYTHON_RUNTIME_POLICY.md)); a
 self-driving, bounded, restart-safe quarantine sweep in the provider-disabled
-worker loop; a deterministic degraded-evidence gate that caps the materialised
-outcome (grade &le; B, no GO) while MACD 1m / EXP 1m are pending; scalable
+worker loop; a versioned fail-closed gate for genuinely required evidence;
+scalable
 continuous Story Memory with a complete chain manifest and reproducible per-Case
 segments (no 128-analysis hard stop, fail-closed only over a hard byte limit);
 and a read-only Case Console with a classified health surface (see
@@ -93,11 +93,8 @@ the complete compact Case analysis chain (explicit 128-analysis safety bound; no
 arbitrary last-six truncation). EXP, MACD, DXY, HTF, and structure remain
 read-only evidence. `LIQ_TOUCH` remains the sole alert, wake, and Case trigger.
 
-Confirmed closed-bar **MACD 1m** and **EXP 1m** are approved future E1 evidence
-that is not yet wired: the approved production `xau_intraday` layout keeps the
-1m pane as `volume_candles` (visual-context-only), and the read-only capture
-architecture never derives numeric authority from a volume pane, so no numeric
-1m read is obtainable from it. These two reads are recorded as
-`PENDING_DEDICATED_1M_NUMERIC_SOURCE` (see
-[PENDING_1M_NUMERIC_SOURCE_V1](PENDING_1M_NUMERIC_SOURCE_V1.md)); they remain
-required evidence, not deleted requirements.
+Confirmed closed-bar **MACD 1m** and **EXP 1m** remain optional future E1
+evidence. The approved production `xau_intraday` layout keeps the 1m pane as
+`volume_candles` (visual-context-only), and the read-only capture architecture
+never derives numeric authority from a volume pane. Their absence is explicit
+optional evidence debt, not a mandatory Case or decision gate.

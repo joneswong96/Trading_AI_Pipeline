@@ -5,8 +5,9 @@ provider, or writes an output. It only reads durable local state and renders it
 deterministically. Jones closure remains the sole closing authority and lives in
 ``project_a_analysis.cli decision`` — it is displayed here, never invoked.
 
-Health is classified HEALTHY / DEGRADED / BLOCKED / UNKNOWN. While the dedicated
-1m numeric source is pending, the system is at best DEGRADED (never HEALTHY).
+Health is classified HEALTHY / DEGRADED / BLOCKED / UNKNOWN. Optional future
+1m numeric context is reported as evidence metadata and does not degrade the
+current Case path.
 """
 from __future__ import annotations
 

@@ -70,7 +70,7 @@ def test_current_case_renko_runtime_imports_and_starts(tmp_path):
     store = store_module.AnalysisStore(tmp_path / "runtime.db")
     from datetime import datetime, timezone
     assert store.active_cases(at=datetime(2026, 7, 20, tzinfo=timezone.utc)) == []
-    assert store.capability_status()["degraded"] is True
+    assert store.capability_status()["degraded"] is False
     assert CaseConsole(store) is not None
 
 

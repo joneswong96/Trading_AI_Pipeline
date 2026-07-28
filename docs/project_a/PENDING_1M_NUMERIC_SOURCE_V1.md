@@ -1,6 +1,21 @@
 # PENDING_DEDICATED_1M_NUMERIC_SOURCE (V1)
 
-Status: **APPROVED FUTURE REQUIREMENT — NOT YET MATERIALISED**
+Status: **OPTIONAL FUTURE EVIDENCE — RETIRED AS A MANDATORY GATE (CAPABILITY CONTRACT 1.1)**
+
+## Historical origin and current decision
+
+This record originated from the Prompt 4 mixed-layout correction and Prompt 5
+operational hardening (`6fb1268` and `f025a2c`). Those changes correctly
+protected the mixed chart and prevented volume-pane numeric extraction, but the
+later degraded-evidence gate treated the absent future reads as mandatory.
+The current Baseline/E1 Product contract classifies bounded 1m MACD and
+Expansion context as optional/future. Active Case creation, baseline capture,
+E1 capture, and current decision consumers use existing authoritative LIQ facts,
+5m MACD, Renko, price-action, HTF, DXY, and visual provenance instead.
+
+Capability contract `project_a.evidence_capability/1.1` therefore records these
+reads as optional evidence debt. Historical documents, plan hashes, and R4
+evidence are preserved; no historical record is rewritten.
 
 ## Why this exists
 
@@ -51,7 +66,7 @@ reverted (Prompt 4-R2A). `read_9333_xau_macd_1m` and
   validation.
 - Do not mutate the existing production layout to obtain these reads.
 
-When the dedicated 1m `standard_candles` source is materialised and verified,
-re-introduce `read_9333_xau_macd_1m` and `read_9333_xau_expansion_context_1m`
-bound to that new source, recompute frozen plan hashes, and update
-[CASE_CONTRACT_V1](CASE_CONTRACT_V1.md).
+If Product authority later makes this evidence mandatory, introduce it through
+a new explicit capability-contract version and a separately approved source
+materialisation. Do not weaken the volume-pane guard or mutate the existing
+mixed layout.

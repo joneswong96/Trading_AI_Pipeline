@@ -1,11 +1,11 @@
-"""Deterministic evidence-capability status and the degraded-evidence result gate.
+"""Versioned evidence-capability status and the fail-closed result gate.
 
-While the dedicated 1m ``standard_candles`` numeric source is
-``PENDING_DEDICATED_1M_NUMERIC_SOURCE`` (see docs/project_a/
-PENDING_1M_NUMERIC_SOURCE_V1.md), confirmed closed-bar MACD 1m and EXP 1m numeric
-reads are not obtainable. Every analysis is therefore produced from bounded,
-*degraded* evidence. This module makes that fact explicit and blocks an unsafe
-entry decision without silently changing the analyst's Opportunity Grade.
+The current Product contract classifies bounded 1m MACD and Expansion context
+as optional/future evidence. They remain explicitly absent when the approved
+mixed layout cannot provide them; they are not treated as a mandatory source
+or silently substituted from a volume pane. This module reserves the same
+fail-closed mechanism for genuinely required capabilities if one is added by a
+future Product contract.
 
 Nothing here fabricates, estimates, or substitutes the missing values, and
 nothing falls back to the 1m volume-candle visual pane, port 4999, or another
@@ -16,25 +16,38 @@ from __future__ import annotations
 from typing import Iterable, Mapping
 
 
-# Capability -> the structured read that would satisfy it. Presence of the read
-# id in a capture plan is the only thing that makes a capability available.
-CAPABILITY_READ_IDS: dict[str, str] = {
+# Versioned migration from Prompt 5's self-imposed mandatory 1m gate. The
+# historical hashes and evidence remain unchanged; only the active capability
+# classification changes to match the current Product contract.
+CAPABILITY_CONTRACT_VERSION = "project_a.evidence_capability/1.1"
+
+# Only capabilities in this map can degrade the active result gate.
+REQUIRED_CAPABILITY_READ_IDS: dict[str, str] = {}
+
+# These reads remain explicit optional/future evidence. Their absence is
+# reported for audit but cannot make the current Case path degraded.
+OPTIONAL_CAPABILITY_READ_IDS: dict[str, str] = {
     "MACD_1M_NUMERIC": "read_9333_xau_macd_1m",
     "EXP_1M_NUMERIC": "read_9333_xau_expansion_context_1m",
 }
-PENDING_1M_CAPABILITIES: tuple[str, ...] = tuple(sorted(CAPABILITY_READ_IDS))
-PENDING_SOURCE = "PENDING_DEDICATED_1M_NUMERIC_SOURCE"
+PENDING_SOURCE = "OPTIONAL_FUTURE_1M_NUMERIC_CONTEXT"
 
 def evidence_capabilities(present_read_ids: Iterable[str]) -> dict[str, object]:
     """Classify capability readiness from the read ids actually present."""
     present = set(present_read_ids or ())
-    missing = sorted(cap for cap, read_id in CAPABILITY_READ_IDS.items() if read_id not in present)
+    missing = sorted(cap for cap, read_id in REQUIRED_CAPABILITY_READ_IDS.items() if read_id not in present)
+    optional_missing = sorted(
+        cap for cap, read_id in OPTIONAL_CAPABILITY_READ_IDS.items() if read_id not in present
+    )
     return {
         "degraded": bool(missing),
         "evidence_status": "DEGRADED_EVIDENCE" if missing else "COMPLETE_EVIDENCE",
         "missing_capabilities": missing,
-        "present_capabilities": sorted(cap for cap in CAPABILITY_READ_IDS if cap not in missing),
-        "pending_source": PENDING_SOURCE if missing else None,
+        "present_capabilities": sorted(cap for cap in REQUIRED_CAPABILITY_READ_IDS if cap not in missing),
+        "optional_missing_capabilities": optional_missing,
+        "optional_future_capabilities": sorted(OPTIONAL_CAPABILITY_READ_IDS),
+        "pending_source": PENDING_SOURCE if optional_missing else None,
+        "contract_version": CAPABILITY_CONTRACT_VERSION,
     }
 
 
@@ -61,14 +74,14 @@ def degraded_evidence_gate(
     effective_grade = raw_grade
     effective_decision = raw_decision
     reasons: list[str] = []
-    if "MACD_1M_NUMERIC" in missing:
-        if effective_decision == "IN":
-            effective_decision = "WAIT"
+    if effective_decision == "IN":
+        effective_decision = "WAIT"
+    if missing:
         reasons.append(
-            "MACD_1M_NUMERIC missing (PENDING_DEDICATED_1M_NUMERIC_SOURCE): "
-            "Entry Decision blocked to WAIT; Opportunity Grade is preserved"
+            "required capability missing: Entry Decision blocked to WAIT; "
+            "Opportunity Grade is preserved"
         )
-    debt = ["EXP_1M_NUMERIC supporting-evidence debt"] if "EXP_1M_NUMERIC" in missing else []
+    debt = [f"{cap} supporting-evidence debt" for cap in missing]
     return {
         "capped": effective_decision != raw_decision,
         "evidence_status": "DEGRADED_EVIDENCE",

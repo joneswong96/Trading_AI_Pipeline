@@ -21,7 +21,7 @@ isolated tests.
 
 - `health` — Python runtime policy, DB schema status, worker heartbeats + age,
   provider enabled/disabled (approval-gated, disabled by default), writer /
-  broker / order flags (sealed disabled), pending 1m capability state, quarantine
+  broker / order flags (sealed disabled), optional future 1m capability state, quarantine
   counters, job counts, and audit-chain validity, each classified and rolled up
   to an overall status.
 - `cases` — open Cases: `case_id`/`story_id`, level identity/version, LIQ source
@@ -41,7 +41,9 @@ isolated tests.
 
 `HEALTHY` / `DEGRADED` / `BLOCKED` / `UNKNOWN`, rolled up as the worst component.
 
-- Missing dedicated 1m numeric source ⇒ **DEGRADED** (never HEALTHY).
+- Missing optional future 1m numeric context is reported as metadata and does
+  not degrade the current Case path. Genuinely required missing evidence still
+  produces **DEGRADED**.
 - Stale worker heartbeat (> 120 s) ⇒ **BLOCKED**; no heartbeat yet ⇒ **UNKNOWN**.
 - Provider disabled by policy ⇒ expected (HEALTHY, not an error).
 - Broker / order / writer disabled ⇒ expected and required (HEALTHY).

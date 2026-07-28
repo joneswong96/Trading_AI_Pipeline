@@ -159,8 +159,9 @@ def test_slice_liq_creates_case_and_preserves_grade_but_waits_for_e1(tmp_path):
     assert state["latest_grade"]["grade"] == "A"
     assert state["latest_grade"]["entry_decision"] == "WAIT"
     caps = store.capability_status()
-    assert caps["degraded"] is True
-    assert caps["missing_capabilities"] == ["EXP_1M_NUMERIC", "MACD_1M_NUMERIC"]
+    assert caps["degraded"] is False
+    assert caps["missing_capabilities"] == []
+    assert caps["optional_missing_capabilities"] == ["EXP_1M_NUMERIC", "MACD_1M_NUMERIC"]
     assert reviewer.network_calls == 0
 
 

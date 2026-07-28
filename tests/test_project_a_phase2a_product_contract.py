@@ -81,12 +81,13 @@ def test_missing_stale_or_timeout_evidence_never_returns_in():
         validate_analysis_result(_result("E1_DELTA", decision="IN", status="ANALYSIS_DELAYED"))
 
 
-def test_missing_1m_blocks_entry_without_rewriting_opportunity_grade():
+def test_optional_1m_does_not_block_entry_without_rewriting_opportunity_grade():
     gate = degraded_evidence_gate(
         {"grade": "A+", "entry_decision": "IN"}, evidence_capabilities(E1_READ_IDS)
     )
     assert gate["effective_grade"] == "A+"
-    assert gate["effective_entry_decision"] == "WAIT"
+    assert gate["effective_entry_decision"] == "IN"
+    assert gate["capped"] is False
 
 
 def test_e1_is_bounded_delta_and_references_baseline_previous_state_and_count(tmp_path):

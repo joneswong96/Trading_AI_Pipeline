@@ -40,8 +40,8 @@ BROKER_DISABLED / ORDER_PLACEMENT_DISABLED`.
 
 Ingress → canonical event → durable Case → LIQ_BASELINE job → real read-only MCP
 capture → structured evidence + screenshots + immutable manifest → deterministic
-review → materialised Story State capped to **B / WAIT** by the missing-1m gate
-(`DEGRADED_EVIDENCE`, missing `MACD_1M_NUMERIC` + `EXP_1M_NUMERIC`) → RENKO_E1
+review → materialised Story State with optional future 1m context explicitly absent
+→ RENKO_E1
 delta → replay idempotency → worker restart. Never a duplicate Case, provider
 network call, output, order, or live-DB write.
 
