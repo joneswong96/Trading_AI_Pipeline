@@ -7,61 +7,37 @@ repository**.  Its designated revision for this inventory update is
 `76815c6864163b34a0c19e8f7ad9eb8110503550`.  No `trading-auto-*` sibling is
 an execution authority.
 
-### Archive-safety audit — 2026-07-29
+### Remote-backed archive receipt — 2026-07-29
 
-This audit used Git metadata only, launched from the canonical repository; it
-did not execute project code in a sibling.  It checked each of the 42
-`trading-auto-*` siblings for a dirty worktree, an upstream/ahead comparison,
-whether its HEAD is an ancestor of canonical HEAD, and tracked paths that are
-absent from the canonical tree.
+This update corrects the original local-only preservation rule.  A tracked path
+that differs from canonical is normal branch history and is **not** a reason to
+retain a clean worktree indefinitely.  The preservation gate is now: clean
+worktree, no active process using the directory, a non-force push of its exact
+HEAD to the canonical GitHub remote, and `ls-remote` confirmation that the
+remote ref resolves to that exact SHA.
 
-- **No sibling was moved.** The archive destination was not created.
-- All 42 worktrees are clean and have no untracked files, but **every one has
-  8–123 tracked paths absent from canonical**.  Those paths are preserved work
-  under the archive gate; examples include the historical `capture/project_a/`
-  and `contracts/` trees.
-- Only `trading-auto-product-input-integration` has a resolvable upstream and
-  is ahead by zero commits.  The other 41 cannot establish an upstream/ahead
-  comparison (`NO_UPSTREAM`), so their remote preservation state is unknown.
-- Fourteen sibling HEADs are not ancestors of canonical HEAD.  This is a
-  second independent preservation reason for those worktrees.
+The filesystem contained **44**, rather than the earlier count of 42,
+`trading-auto-*` worktrees.  All 44 were clean, unused by a process, and passed
+the remote verification gate.  Each was pushed to:
 
-The retained sibling set is therefore:
+`refs/heads/project-a/archive/2026-07-29/<original-directory-name>`
 
-`trading-auto-capture-service`, `trading-auto-evidence-bundle`,
-`trading-auto-four-alert-correction`, `trading-auto-ingest-exp-liq-compat`,
-`trading-auto-liquidity-distance-policy`,
-`trading-auto-liquidity-level-selection-policy`,
-`trading-auto-make-sense-compiler`, `trading-auto-numeric-market-state`,
-`trading-auto-openai-analysis-worker`, `trading-auto-product-input-contract`,
-`trading-auto-product-input-freshness`, `trading-auto-product-input-integration`,
-`trading-auto-raw-producer-alert-adapter`, `trading-auto-section2-offline-integration`,
-`trading-auto-session0-contract-reconciliation`, `trading-auto-session0-contract-v1-acceptance`,
-`trading-auto-session0-contract-v1-baseline-review`, `trading-auto-session0-contract-v1-consolidated`,
-`trading-auto-session0-contract-v1-final-acceptance`,
-`trading-auto-session0-contract-v1-final-acceptance-correction1`,
-`trading-auto-session0-contract-v1-final-fix`, `trading-auto-session0-contract-v1-foundation`,
-`trading-auto-session0-contract-v1-independent-acceptance`,
-`trading-auto-session0-contract-v1-independent-original`, `trading-auto-session0-convergence`,
-`trading-auto-session0-review`, `trading-auto-session0-verify`, `trading-auto-session1`,
-`trading-auto-session1-correction`, `trading-auto-session2`, `trading-auto-session2-correction`,
-`trading-auto-session3-correction`, `trading-auto-session3-dom-fix`,
-`trading-auto-session3-review`, `trading-auto-session3-runtime-stabilization`,
-`trading-auto-session4`, `trading-auto-session4-correction`,
-`trading-auto-session4-direct-provider-skeleton`,
-`trading-auto-session4-provider-policy-approved-docs`,
-`trading-auto-session4-provider-policy-decision`, `trading-auto-session5`,
-`trading-auto-session5-correction`, `trading-auto-single-liq-trigger`, and
-`trading-auto-three-producer-correction`.
+on `https://github.com/joneswong96/Trading_AI_Pipeline.git`, then moved (not
+copied or deleted) to:
 
-The historical recommendations below predate this safety audit and are
-superseded by this section; no delete or archive action is authorized until a
-copy passes the stated preservation gate.
+`C:\Users\jones.w\TradingSys\_archive\2026-07-29\<original-directory-name>`.
 
-Metadata-only inventory captured 2026-07-29. Sizes are recursive file-byte
-totals; “NO_UPSTREAM” means Git cannot establish unpushed-commit status, not
-that a remote-safe archive decision has been made. No directory was moved or
-deleted, and no sibling repository source was read.
+Remote verification result: **44/44 PASS**.  Local archive result: **44 moved,
+0 retained**.  The direct `TradingSys` top level now contains the sole canonical
+`trading-auto` repository and the `_archive` directory; archived worktrees are
+not execution authorities.  The detailed per-ref SHA receipt is retained in the
+Builder phase report; the historical size/recommendation table below is a
+pre-archive snapshot.
+
+The following is the pre-archive metadata snapshot captured 2026-07-29. Sizes
+are recursive file-byte totals; “NO_UPSTREAM” meant Git could not establish
+unpushed-commit status before the explicit remote-backed preservation run. No
+sibling repository source was read.
 
 | Path | bytes | last modified UTC | Git metadata | recommendation |
 |---|---:|---|---|---|
