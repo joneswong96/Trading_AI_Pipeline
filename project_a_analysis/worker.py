@@ -12,6 +12,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import signal
 import sys
 import time
@@ -131,6 +132,18 @@ class McpToolCapture:
                 return getattr(value, name)
         return default
 
+    @classmethod
+    def _mcp_error_code(cls, result: Any) -> str:
+        """Preserve only a bounded service error code; never relay error content."""
+        content = cls._attribute(result, "content", default=[])
+        if not isinstance(content, (list, tuple)):
+            return "MCP_CAPTURE_ERROR"
+        for item in content:
+            text = cls._attribute(item, "text", default="")
+            if isinstance(text, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{2,96}", text):
+                return text
+        return "MCP_CAPTURE_ERROR"
+
     async def _call(self, job: dict[str, Any]):
         try:
             from mcp import ClientSession
@@ -177,7 +190,8 @@ class McpToolCapture:
     def capture(self, job: dict[str, Any]) -> CapturedEvidence | None:
         result = asyncio.run(self._call(job))
         if self._attribute(result, "isError", "is_error", default=False):
-            raise ValueError("MCP capture tool returned an error")
+            code = self._mcp_error_code(result)
+            raise CaptureFailure(code, f"MCP capture tool returned {code}")
         structured = self._attribute(result, "structuredContent", "structured_content")
         if not isinstance(structured, dict):
             raise ValueError("MCP capture tool omitted structuredContent")
@@ -237,7 +251,7 @@ class McpToolCapture:
                 data = base64.b64decode(encoded, validate=True)
             except ValueError as exc:
                 raise ValueError("MCP image block is not valid base64") from exc
-            from project_a_capture_service.cdp import CaptureFailure, validate_png
+            from project_a_capture_service.cdp import validate_png
             try:
                 dimensions[evidence_id] = validate_png(data)
             except CaptureFailure as exc:

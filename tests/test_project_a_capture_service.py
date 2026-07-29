@@ -416,6 +416,25 @@ def test_view_identity_mutations_fail_closed(mutation, code):
         validate_view(view, target, raw, now=NOW)
 
 
+@pytest.mark.parametrize(
+    ("value", "code", "detail"),
+    [
+        (None, "CHART_TYPE_UNAVAILABLE", "chart_type is unreadable: None"),
+        ("19", "CHART_TYPE_UNAVAILABLE", "chart_type is unreadable: '19'"),
+        (99, "CHART_TYPE_UNSUPPORTED", "chart_type is unsupported: 99"),
+    ],
+)
+def test_chart_type_failure_distinguishes_unreadable_from_unsupported(value, code, detail):
+    view = VIEWS["xau_intraday"]
+    target = FakeBackend().targets[0]
+    raw = raw_state("xau_intraday")
+    raw["charts"][0]["chart_type"] = value
+    with pytest.raises(CaptureFailure) as failure:
+        validate_view(view, target, raw, now=NOW)
+    assert failure.value.code == code
+    assert failure.value.detail == f"cpPWuLlN/1m {detail}"
+
+
 def test_visual_context_only_volume_bar_age_does_not_claim_numeric_staleness():
     view = VIEWS["xau_intraday"]
     target = FakeBackend().targets[0]

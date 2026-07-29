@@ -328,11 +328,22 @@ def validate_view(view: ViewPlan, target: Target, raw: dict[str, Any], *, now: d
             raise CaptureFailure("TIMEFRAME_MISMATCH", "unrecognized TradingView interval")
         chart_type_names = {1: "standard_candles", 19: "volume_candles"}
         expected_chart_types = dict(zip(view.timeframes, view.chart_types))
-        actual_chart_type = chart_type_names.get(chart.get("chart_type"))
+        raw_chart_type = chart.get("chart_type")
+        if not isinstance(raw_chart_type, int) or isinstance(raw_chart_type, bool):
+            raise CaptureFailure(
+                "CHART_TYPE_UNAVAILABLE",
+                f"{view.layout_id}/{timeframe} chart_type is unreadable: {raw_chart_type!r}",
+            )
+        actual_chart_type = chart_type_names.get(raw_chart_type)
+        if actual_chart_type is None:
+            raise CaptureFailure(
+                "CHART_TYPE_UNSUPPORTED",
+                f"{view.layout_id}/{timeframe} chart_type is unsupported: {raw_chart_type}",
+            )
         if actual_chart_type != expected_chart_types.get(timeframe):
             raise CaptureFailure(
                 "CHART_TYPE_MISMATCH",
-                f"{view.layout_id}/{timeframe} expected {expected_chart_types.get(timeframe)}, observed {actual_chart_type or chart.get('chart_type')}",
+                f"{view.layout_id}/{timeframe} expected {expected_chart_types.get(timeframe)}, observed {actual_chart_type}",
             )
         current = chart.get("current_bar")
         closed = chart.get("closed_bar")

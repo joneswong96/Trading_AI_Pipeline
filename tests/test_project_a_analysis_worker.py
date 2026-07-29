@@ -978,6 +978,25 @@ def test_invalid_mcp_image_does_not_poison_corrected_retry(tmp_path):
     assert len(store.inspect_jobs("CAPTURED")) == 1
 
 
+def test_mcp_capture_error_preserves_allowlisted_service_code(tmp_path):
+    class FailingMcp(McpToolCapture):
+        def __init__(self):
+            super().__init__(server_url="http://127.0.0.1:9999/mcp",
+                             tool_name="project_a_capture_snapshot", token="t" * 48,
+                             artifact_root=tmp_path / "mcp")
+
+        async def _call(self, _job):
+            return SimpleNamespace(
+                isError=True,
+                content=[SimpleNamespace(type="text", text="CHART_TYPE_UNAVAILABLE")],
+            )
+
+    with pytest.raises(CaptureFailure) as failure:
+        FailingMcp().capture({})
+    assert failure.value.code == "CHART_TYPE_UNAVAILABLE"
+    assert failure.value.detail == "MCP capture tool returned CHART_TYPE_UNAVAILABLE"
+
+
 def test_durable_provider_retry_rejects_changed_request_identity(tmp_path):
     path, clock, ingest, store, capture, provider, worker = make_system(tmp_path)
     ingest.receive(raw(liq()))
