@@ -10,6 +10,7 @@ from ingest.project_a.config import ProjectAConfig
 from ingest.project_a.raw_producer_adapter import ProjectARawProducerAdapter
 from project_a.campaign_gate import A_NATURAL_01, A_NATURAL_02, arm, rollback, snapshot
 from ingest.project_a.database import ProjectADatabase
+from project_a_ingress import campaign as campaign_controls
 
 
 FIXTURE = Path(__file__).parents[1] / "fixtures/project_a/section2_producer_events_v1.json"
@@ -111,3 +112,9 @@ def test_a_natural_02_is_explicit_and_preserves_consumed_a_natural_01(tmp_path):
     assert result.research_wake is True
     with ProjectADatabase(second).connect() as conn:
         assert snapshot(conn, campaign_id=A_NATURAL_02)["status"] == "CONSUMED"
+
+
+def test_owner_campaign_control_can_initialize_and_arm_inside_transaction(tmp_path, monkeypatch):
+    monkeypatch.setattr(campaign_controls, "ACTIVE_CASE_DATABASE", tmp_path / "live.db")
+    campaign_controls.arm_campaign(campaign_id=A_NATURAL_02)
+    assert campaign_controls.campaign_state(campaign_id=A_NATURAL_02)["status"] == "ARMED"

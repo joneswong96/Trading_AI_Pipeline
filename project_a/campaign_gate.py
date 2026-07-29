@@ -23,22 +23,18 @@ def _require_campaign(campaign_id: str) -> str:
 
 
 def ensure_schema(conn: sqlite3.Connection, applied_at: str) -> None:
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS project_a_natural_campaign_gate (
-            campaign_id TEXT PRIMARY KEY,
-            status TEXT NOT NULL CHECK(status IN ('CLOSED','ARMED','CONSUMED')),
-            slot_version INTEGER NOT NULL,
-            consumed_ingest_id TEXT,
-            consumed_event_id TEXT,
-            consumed_at TEXT,
-            updated_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS project_a_natural_campaign_gate_meta (
-            version TEXT PRIMARY KEY,
-            applied_at TEXT NOT NULL
-        );
-        """
+    # ``executescript`` implicitly commits SQLite transactions; these individual
+    # statements preserve the owner-control transaction used by live arming.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS project_a_natural_campaign_gate ("
+        "campaign_id TEXT PRIMARY KEY,"
+        "status TEXT NOT NULL CHECK(status IN ('CLOSED','ARMED','CONSUMED')),"
+        "slot_version INTEGER NOT NULL,consumed_ingest_id TEXT,consumed_event_id TEXT,"
+        "consumed_at TEXT,updated_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS project_a_natural_campaign_gate_meta ("
+        "version TEXT PRIMARY KEY,applied_at TEXT NOT NULL)"
     )
     for campaign_id in CAMPAIGN_IDS:
         conn.execute(
