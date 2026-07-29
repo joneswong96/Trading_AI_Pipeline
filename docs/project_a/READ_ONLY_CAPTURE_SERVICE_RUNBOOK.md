@@ -36,8 +36,12 @@ py -3.11 -m project_a_capture_service.secure_launcher create
 
 The fixed target is `ProjectA/CaptureToken`. Deletion is deliberately available
 only as the separately explicit `secure_launcher delete` command; do not use it
-as part of normal activation. The Case analysis worker must not inherit the
-capture token and does not need to be restarted for capture-service activation.
+as part of normal activation. The secure launcher supplies the token only to
+the child environment of the capture service and, separately, to the child
+environment of the Case worker that invokes the authenticated loopback MCP
+tool. It never places the token in the parent shell, command line, repository,
+or persistent environment. Restart the worker through the same launcher after
+replacing the capture service so its listener-PID attestation is current.
 
 ## Start and verify capture service
 
@@ -95,7 +99,7 @@ if($captureProcess -and (Get-Process -Id $captureProcess.Id -ErrorAction Silentl
   if($captureLauncher.CommandLine -notmatch 'project_a_capture_service'){throw 'Capture launcher identity is unsafe'}
   Stop-Process -Id $captureProcess.Id
 }
-$captureProcess=Start-Process uv -WorkingDirectory $runtime -WindowStyle Hidden -PassThru -ArgumentList @('run','--python','3.11','--with-requirements','requirements.txt','python','-m','project_a_capture_service','serve')
+py -3.11 -m project_a_capture_service.secure_launcher launch
 $captureDeadline=[DateTime]::UtcNow.AddSeconds(30)
 do {
   $captureListeners=@(Get-NetTCPConnection -State Listen -LocalPort 8765 -ErrorAction SilentlyContinue)
@@ -109,8 +113,7 @@ $env:PROJECT_A_CAPTURE_SERVER_PID=[string]$captureListeners[0].OwningProcess
 ## Start provider-disabled Analysis Worker
 
 ```powershell
-$workerProcess=Start-Process uv -WorkingDirectory $runtime -WindowStyle Hidden -PassThru -ArgumentList @('run','--python','3.11','--with-requirements','requirements.txt','python','-m','project_a_analysis.worker','--db',$env:PROJECT_A_DB,'--poll-seconds','15')
-$workerProcess.Id
+py -3.11 -m project_a_capture_service.secure_launcher launch-worker --capture-pid $env:PROJECT_A_CAPTURE_SERVER_PID
 uv run --python 3.11 --with-requirements requirements.txt python -m project_a_analysis.cli --db $env:PROJECT_A_DB health
 ```
 

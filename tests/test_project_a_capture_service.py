@@ -242,7 +242,9 @@ def test_http_security_requires_token_host_origin_and_loopback(live_service):
     url = f"http://127.0.0.1:{live_service.port}/health"
     assert httpx.get(url).status_code == 401
     assert httpx.get(url, headers={"Authorization": "Bearer wrong"}).status_code == 401
-    assert httpx.get(url, headers={"Authorization": "Bearer " + TOKEN}).status_code == 200
+    healthy = httpx.get(url, headers={"Authorization": "Bearer " + TOKEN})
+    assert healthy.status_code == 200
+    assert healthy.json()["loaded_revision"] == "UNKNOWN"
     assert httpx.get(url, headers={"Authorization": "Bearer " + TOKEN,
                                    "Host": "localhost"}).status_code == 400
     assert httpx.get(url, headers={"Authorization": "Bearer " + TOKEN,
@@ -386,8 +388,11 @@ def test_duplicate_and_missing_targets_fail_closed():
     backend = FakeBackend()
     with pytest.raises(CaptureFailure, match="TARGET_MISSING"):
         select_targets(plan, backend.targets[1:])
-    with pytest.raises(CaptureFailure, match="TARGET_AMBIGUOUS"):
+    with pytest.raises(CaptureFailure, match="TARGET_AMBIGUOUS") as ambiguous:
         select_targets(plan, backend.targets + [backend.targets[0]])
+    assert "stage=target_selection" in ambiguous.value.detail
+    assert "timeframe=not_reached" in ambiguous.value.detail
+    assert "expected_target_count=1" in ambiguous.value.detail
 
 
 @pytest.mark.parametrize("url", [

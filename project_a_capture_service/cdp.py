@@ -263,9 +263,17 @@ def select_targets(plan: CapturePlan, targets: list[Target]) -> dict[str, Target
     for view in plan.views:
         matches = [target for target in targets if target.layout_id == view.layout_id]
         if not matches:
-            raise CaptureFailure("TARGET_MISSING", f"approved layout {view.layout_id} is not open")
+            raise CaptureFailure(
+                "TARGET_MISSING",
+                f"stage=target_selection layout_id={view.layout_id} timeframe=not_reached "
+                "expected_target_count=1 observed_target_count=0",
+            )
         if len(matches) != 1:
-            raise CaptureFailure("TARGET_AMBIGUOUS", f"approved layout {view.layout_id} has {len(matches)} targets")
+            raise CaptureFailure(
+                "TARGET_AMBIGUOUS",
+                f"stage=target_selection layout_id={view.layout_id} timeframe=not_reached "
+                f"expected_target_count=1 observed_target_count={len(matches)}",
+            )
         selected[view.role] = matches[0]
     return selected
 

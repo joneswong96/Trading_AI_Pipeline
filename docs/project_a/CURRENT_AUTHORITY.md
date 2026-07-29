@@ -29,7 +29,7 @@ forbidden; the active capture-plan guard fails closed if they return.
 
 | Component | Current authority |
 |---|---|
-| Case path | `project_a/case_contract.py`, `project_a_analysis/store.py`, `project_a_analysis/case_schema.py`, `ingest/project_a/raw_producer_adapter.py`; inactive authenticated composition root `project_a_ingress` |
+| Case path | `project_a/case_contract.py`, `project_a_analysis/store.py`, `project_a_analysis/case_schema.py`, `ingest/project_a/raw_producer_adapter.py`; `project_a_ingress` is an explicit authenticated live composition root, started only by separate Owner authorization |
 | Capture | `project_a_capture_service`, loopback `127.0.0.1:8765`, fixed plan `project_a.capture_plan/1.5` |
 | Browser evidence | Chrome CDP `9333`; `9222` may be supplemental only when an approved plan selects it; `4999` is test/acceptance only |
 | Worker | `python -m project_a_analysis.worker --db <Project A DB>` |
@@ -40,9 +40,11 @@ forbidden; the active capture-plan guard fails closed if they return.
 
 Port 8000 (`python -m ingest.webhook_server`) is **quarantined legacy M0**, not
 an active Project A component. It must not be started or used by Project A.
-There is no active replacement HTTP ingress. `project_a_ingress` is an
-inactive-by-default, explicit-temporary-DB recorded-test composition root only;
-it opens no listener and is not a claim of operation.
+The replacement Case-only ingress is `python -m project_a_ingress`. Its live
+entrypoint reads the current-user `ProjectA/IngressToken` only into the
+in-process application closure and binds only `127.0.0.1:8000`; it is stopped
+unless separately Owner-authorized. Importing `project_a_ingress.app` remains
+inactive-by-default for isolated tests and opens no listener.
 
 Case worker, Console, CLI, and current raw-ingest configuration fail closed if
 pointed at the historical DB. They accept only the exact dedicated production

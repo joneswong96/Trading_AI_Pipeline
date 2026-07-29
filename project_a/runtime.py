@@ -17,7 +17,12 @@ evidence on the new minor version.
 """
 from __future__ import annotations
 
+import subprocess
+from pathlib import Path
 from typing import Sequence
+
+
+_ROOT = Path(__file__).resolve().parents[1]
 
 
 # (major, minor) policy bounds. Inclusive floor, exclusive ceiling.
@@ -72,3 +77,23 @@ def enforce_python_floor(
             "PYTHON_RUNTIME_POLICY.md)."
         )
     return status
+
+
+def loaded_revision(*, root: Path = _ROOT) -> str:
+    """Return the checkout revision captured by a runtime at startup.
+
+    This deliberately exposes only a full Git object ID.  It never reads
+    configuration, credentials, or process environment.  ``UNKNOWN`` is
+    explicit when the runtime was not started from a usable Git checkout.
+    """
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=3, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "UNKNOWN"
+    revision = completed.stdout.strip()
+    if completed.returncode != 0 or len(revision) != 40 or any(ch not in "0123456789abcdef" for ch in revision):
+        return "UNKNOWN"
+    return revision

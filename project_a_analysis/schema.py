@@ -209,6 +209,18 @@ CREATE TABLE IF NOT EXISTS project_a_story_memory_health (
 """
 CHECKSUM = "sha256:" + hashlib.sha256(SCHEMA.encode("utf-8")).hexdigest()
 
+# Runtime identity is intentionally a separate additive table.  The established
+# analysis schema is checksum-pinned, while a worker's loaded Git revision is
+# operational metadata rather than Case or evidence authority.
+RUNTIME_ATTESTATION_SCHEMA = r"""
+CREATE TABLE IF NOT EXISTS project_a_analysis_worker_runtime (
+  worker_id TEXT PRIMARY KEY REFERENCES project_a_analysis_worker_health(worker_id),
+  loaded_revision TEXT NOT NULL,
+  process_started_at TEXT NOT NULL,
+  reported_at TEXT NOT NULL
+);
+"""
+
 
 def ensure_schema(conn, applied_at: str) -> None:
     conn.executescript(SCHEMA)
@@ -221,4 +233,9 @@ def ensure_schema(conn, applied_at: str) -> None:
     ).fetchall()
     if [(row["version"], row["checksum"]) for row in rows] != [(SCHEMA_VERSION, CHECKSUM)]:
         raise RuntimeError("Project A analysis schema mismatch")
+
+
+def ensure_runtime_attestation_schema(conn) -> None:
+    """Create only the additive, non-authoritative worker runtime ledger."""
+    conn.executescript(RUNTIME_ATTESTATION_SCHEMA)
 

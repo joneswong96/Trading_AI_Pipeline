@@ -25,6 +25,9 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from capture.base import ROOT
+from project_a.failure_detail import safe_failure_detail
+from project_a.runtime import loaded_revision
+from contracts import canonical_json
 
 from .audit import AuditStore
 from .capture import CaptureEngine
@@ -52,6 +55,7 @@ class ServiceConfig:
     token: str
     database_path: Path
     artifact_root: Path
+    loaded_revision: str = "UNKNOWN"
 
     @classmethod
     def from_env(cls) -> "ServiceConfig":
@@ -75,6 +79,7 @@ class ServiceConfig:
             artifact_root=Path(os.getenv(
                 "PROJECT_A_CAPTURE_ARTIFACT_ROOT", str(ROOT / "storage" / "project_a_capture_evidence")
             )).resolve(),
+            loaded_revision=loaded_revision(),
         )
 
     @property
@@ -212,7 +217,12 @@ def create_app(config: ServiceConfig, *, backend: ReadOnlyBackend | None = None,
         except ValidationError as exc:
             raise McpError(types.ErrorData(code=types.INVALID_PARAMS, message="INPUT_SCHEMA_REJECTED")) from exc
         except CaptureFailure as exc:
-            raise McpError(types.ErrorData(code=types.INTERNAL_ERROR, message=exc.code)) from exc
+            # The worker receives only this redacted, bounded structured record;
+            # raw browser/MCP errors never cross the service boundary.
+            message = canonical_json({
+                "capture_failure": safe_failure_detail(code=exc.code, message=exc.detail),
+            })
+            raise McpError(types.ErrorData(code=types.INTERNAL_ERROR, message=message)) from exc
 
     security = TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
@@ -231,9 +241,9 @@ def create_app(config: ServiceConfig, *, backend: ReadOnlyBackend | None = None,
         chain = audit.audit(limit=1)
         return JSONResponse({
             "ok": chain["chain_valid"], "service": "project-a-read-only-capture",
-            "bind": f"127.0.0.1:{config.port}", "mcp_path": "/mcp", "tool": TOOL_NAME,
-            "capture_plan_version": CAPTURE_PLAN_VERSION, "cdp_endpoint": CDP_ENDPOINT,
-            "audit_chain_valid": chain["chain_valid"],
+             "bind": f"127.0.0.1:{config.port}", "mcp_path": "/mcp", "tool": TOOL_NAME,
+             "capture_plan_version": CAPTURE_PLAN_VERSION, "cdp_endpoint": CDP_ENDPOINT,
+             "audit_chain_valid": chain["chain_valid"], "loaded_revision": config.loaded_revision,
         })
 
     @asynccontextmanager

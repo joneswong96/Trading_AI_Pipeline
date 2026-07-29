@@ -27,7 +27,7 @@ import httpx
 from capture.base import ROOT
 from contracts import canonical_json
 from project_a.case_database import ACTIVE_CASE_DATABASE, require_case_database
-from project_a.runtime import enforce_python_floor
+from project_a.runtime import enforce_python_floor, loaded_revision
 from project_a_capture_service.cdp import SCRIPT_ID, SCRIPT_SHA256, SCRIPT_VERSION
 from project_a_capture_service.cdp import CaptureFailure
 from project_a_capture_service.schemas import (
@@ -144,6 +144,28 @@ class McpToolCapture:
                 return text
         return "MCP_CAPTURE_ERROR"
 
+    @classmethod
+    def _mcp_failure(cls, result: Any) -> tuple[str, str]:
+        """Decode only the service's bounded redacted capture-failure envelope."""
+        content = cls._attribute(result, "content", default=[])
+        if isinstance(content, (list, tuple)):
+            for item in content:
+                text = cls._attribute(item, "text", default="")
+                if not isinstance(text, str):
+                    continue
+                try:
+                    document = json.loads(text)
+                    detail = document.get("capture_failure") if isinstance(document, dict) else None
+                    code = detail.get("error_code") if isinstance(detail, dict) else None
+                    message = detail.get("error_message") if isinstance(detail, dict) else None
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(code, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{2,96}", code) \
+                        and isinstance(message, str):
+                    return code, message[:400]
+        code = cls._mcp_error_code(result)
+        return code, f"MCP capture tool returned {code}"
+
     async def _call(self, job: dict[str, Any]):
         try:
             from mcp import ClientSession
@@ -190,8 +212,8 @@ class McpToolCapture:
     def capture(self, job: dict[str, Any]) -> CapturedEvidence | None:
         result = asyncio.run(self._call(job))
         if self._attribute(result, "isError", "is_error", default=False):
-            code = self._mcp_error_code(result)
-            raise CaptureFailure(code, f"MCP capture tool returned {code}")
+            code, detail = self._mcp_failure(result)
+            raise CaptureFailure(code, detail)
         structured = self._attribute(result, "structuredContent", "structured_content")
         if not isinstance(structured, dict):
             raise ValueError("MCP capture tool omitted structuredContent")
@@ -310,7 +332,8 @@ class AnalysisWorker:
                  worker_id: str, clock: Callable[[], datetime] | None = None,
                  after_provider_hook: Callable[[], None] | None = None,
                  approved_job_id: str | None = None,
-                 approved_request_sha256: str | None = None):
+                 approved_request_sha256: str | None = None,
+                 runtime_revision: str = "UNKNOWN", process_started_at: str = "UNKNOWN"):
         self.store = store
         self.capture = capture
         self.provider = provider
@@ -319,10 +342,13 @@ class AnalysisWorker:
         self.after_provider_hook = after_provider_hook
         self.approved_job_id = approved_job_id
         self.approved_request_sha256 = approved_request_sha256
+        self.runtime_revision = runtime_revision
+        self.process_started_at = process_started_at
 
     def tick(self) -> dict[str, Any]:
         now = self.clock()
-        self.store.heartbeat(worker_id=self.worker_id, provider_enabled=self.provider.enabled, at=now)
+        self.store.heartbeat(worker_id=self.worker_id, provider_enabled=self.provider.enabled, at=now,
+                             loaded_revision=self.runtime_revision, process_started_at=self.process_started_at)
         # Self-driving reorder quarantine sweep runs every tick, before any
         # capture/provider work, so pending observations are projected or orphaned
         # without waiting for the next LIQ or an operator. A sweep failure is
@@ -355,6 +381,7 @@ class AnalysisWorker:
                 self.store.heartbeat(
                     worker_id=self.worker_id, provider_enabled=self.provider.enabled,
                     at=self.clock(), error_code="CAPTURE_INTEGRITY_FAILURE",
+                    loaded_revision=self.runtime_revision, process_started_at=self.process_started_at,
                 )
                 return {"ok": False, "provider_enabled": self.provider.enabled,
                         "captured": 0, "processed": 0,
@@ -413,7 +440,9 @@ class AnalysisWorker:
                 job, code=exc.code, detail=exc.detail, at=self.clock(), model=self.provider.model,
             )
             self.store.heartbeat(worker_id=self.worker_id, provider_enabled=True,
-                                 at=self.clock(), error_code=exc.code)
+                                  at=self.clock(), error_code=exc.code,
+                                  loaded_revision=self.runtime_revision,
+                                  process_started_at=self.process_started_at)
             return {"ok": False, "provider_enabled": True, "captured": captures,
                     "processed": 1, "status": "TECHNICAL_FAILURE", "failure_code": exc.code}
 
@@ -433,6 +462,8 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     enforce_python_floor(component="project_a_analysis.worker")
+    runtime_revision = loaded_revision()
+    process_started_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     args = _parser().parse_args(argv)
     args.db = str(require_case_database(args.db, surface="project_a_analysis.worker"))
     if args.approve_one_shadow_request and (
@@ -478,6 +509,8 @@ def main(argv=None) -> int:
         worker_id=f"analysis-worker-{os.getpid()}-{uuid4().hex[:8]}",
         approved_job_id=args.approved_job_id,
         approved_request_sha256=args.approved_request_sha256,
+        runtime_revision=runtime_revision,
+        process_started_at=process_started_at,
     )
     stopping = False
 

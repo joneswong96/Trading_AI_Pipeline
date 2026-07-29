@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import base64
 import json
+import os
 import sqlite3
 from io import BytesIO
 from copy import deepcopy
@@ -26,7 +27,7 @@ from project_a_analysis.provider import (
 )
 from project_a_analysis.store import (
     AnalysisStore, CapturedEvidence, OWNER_CAPTURE_RECOVERY_CONFIRMATION,
-    ONE_SHOT_CAPTURE_RECOVERY_JOB_ID,
+    ONE_SHOT_CAPTURE_RECOVERY_JOB_ID, OWNER_REPEAT_CAPTURE_RECOVERY_CONFIRMATION,
 )
 from project_a_analysis.worker import AnalysisWorker, McpToolCapture, main as worker_main
 import project_a_analysis.worker as worker_module
@@ -589,6 +590,28 @@ def test_owner_capture_recovery_is_named_single_use_and_append_only(tmp_path, mo
             confirmation=OWNER_CAPTURE_RECOVERY_CONFIRMATION,
         )
 
+    # The closed-loop mission authorizes one distinct, explicit repeat only
+    # after the original recovery has reached its terminal state again.
+    clock.value += timedelta(seconds=1)
+    claimed = store.claim_capture_job(worker_id="repeat-worker", at=clock())
+    assert claimed is not None
+    store.capture_failure(
+        approved_job_id, at=clock(), worker_id="repeat-worker",
+        lease_token=claimed["capture_lease_token"], code="TARGET_AMBIGUOUS",
+        detail="stage=target_selection layout_id=YclFo8Ax timeframe=not_reached expected_target_count=1 observed_target_count=2",
+        maximum_attempts=1,
+    )
+    repeated = store.recover_terminal_capture_job_repeat(
+        approved_job_id, at=clock(), actor="JONES",
+        confirmation=OWNER_REPEAT_CAPTURE_RECOVERY_CONFIRMATION,
+    )
+    assert repeated["transition"] == "OWNER_AUTHORIZED_REPEAT_CAPTURE_RECOVERY"
+    with pytest.raises(RuntimeError, match="single-use"):
+        store.recover_terminal_capture_job_repeat(
+            approved_job_id, at=clock(), actor="JONES",
+            confirmation=OWNER_REPEAT_CAPTURE_RECOVERY_CONFIRMATION,
+        )
+
 
 @pytest.mark.parametrize("code", ["MODEL_TIMEOUT", "RATE_LIMITED", "PROVIDER_UNAVAILABLE"])
 def test_provider_transport_errors_are_technical_failure_not_recommendation(tmp_path, code):
@@ -995,6 +1018,44 @@ def test_mcp_capture_error_preserves_allowlisted_service_code(tmp_path):
         FailingMcp().capture({})
     assert failure.value.code == "CHART_TYPE_UNAVAILABLE"
     assert failure.value.detail == "MCP capture tool returned CHART_TYPE_UNAVAILABLE"
+
+
+def test_mcp_capture_error_preserves_redacted_service_detail(tmp_path):
+    class FailingMcp(McpToolCapture):
+        def __init__(self):
+            super().__init__(server_url="http://127.0.0.1:9999/mcp",
+                             tool_name="project_a_capture_snapshot", token="t" * 48,
+                             artifact_root=tmp_path / "mcp")
+
+        async def _call(self, _job):
+            return SimpleNamespace(
+                isError=True,
+                content=[SimpleNamespace(type="text", text=json.dumps({"capture_failure": {
+                    "error_code": "TARGET_AMBIGUOUS",
+                    "error_message": "stage=target_selection layout_id=YclFo8Ax timeframe=not_reached expected_target_count=1 observed_target_count=2",
+                    "error_type": "CaptureFailure",
+                }}))],
+            )
+
+    with pytest.raises(CaptureFailure) as failure:
+        FailingMcp().capture({})
+    assert failure.value.code == "TARGET_AMBIGUOUS"
+    assert failure.value.detail.endswith("observed_target_count=2")
+
+
+def test_worker_health_records_loaded_runtime_revision(tmp_path):
+    store = AnalysisStore(tmp_path / "runtime.db")
+    at = datetime(2026, 7, 29, 0, 0, tzinfo=timezone.utc)
+    store.heartbeat(
+        worker_id="runtime-worker", provider_enabled=False, at=at,
+        loaded_revision="a" * 40, process_started_at="2026-07-29T05:00:00.000Z",
+    )
+    assert store.health() == [{
+        "worker_id": "runtime-worker", "pid": os.getpid(), "provider_enabled": 0,
+        "last_heartbeat_at": "2026-07-29T00:00:00.000Z", "last_error_code": None,
+        "loaded_revision": "a" * 40, "process_started_at": "2026-07-29T05:00:00.000Z",
+        "reported_at": "2026-07-29T00:00:00.000Z",
+    }]
 
 
 def test_durable_provider_retry_rejects_changed_request_identity(tmp_path):

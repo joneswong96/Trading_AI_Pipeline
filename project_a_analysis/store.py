@@ -23,12 +23,13 @@ from project_a.failure_detail import safe_failure_json
 
 from .capability import degraded_evidence_gate, evidence_capabilities
 from .case_schema import ensure_case_schema
-from .schema import ensure_schema
+from .schema import ensure_runtime_attestation_schema, ensure_schema
 from .story_memory import build_story_memory
 
 
 ONE_SHOT_CAPTURE_RECOVERY_JOB_ID = "job_d9747730e242d92b64240a6fc23857ab"
 OWNER_CAPTURE_RECOVERY_CONFIRMATION = "OWNER-AUTHORIZED-ONE-SHOT-RECOVERY"
+OWNER_REPEAT_CAPTURE_RECOVERY_CONFIRMATION = "OWNER-AUTHORIZED-REPEAT-CAPTURE-RECOVERY"
 
 
 def utc_z(value: datetime) -> str:
@@ -995,6 +996,7 @@ class AnalysisStore:
         conn = self.database.connect()
         try:
             ensure_schema(conn, applied)
+            ensure_runtime_attestation_schema(conn)
             ensure_case_schema(conn, applied)
         finally:
             conn.close()
@@ -1113,6 +1115,54 @@ class AnalysisStore:
                    document={"actor": actor, "single_use": True})
         return {"job_id": job_id, "status": "PENDING_CAPTURE",
                 "transition": "OWNER_AUTHORIZED_CAPTURE_RECOVERY"}
+
+    def recover_terminal_capture_job_repeat(self, job_id: str, *, at: datetime,
+                                             actor: str, confirmation: str) -> dict[str, str]:
+        """Append the one additional recovery authorized by the closed-loop mission.
+
+        It is deliberately separate from the original one-shot primitive: only
+        the named natural Case job may use it, it remains explicit at the CLI,
+        and the pre-existing owner transition remains immutable evidence.
+        """
+        if job_id != ONE_SHOT_CAPTURE_RECOVERY_JOB_ID:
+            raise PermissionError("capture recovery job is not owner-approved")
+        if actor != "JONES" or confirmation != OWNER_REPEAT_CAPTURE_RECOVERY_CONFIRMATION:
+            raise PermissionError("repeat capture recovery confirmation is invalid")
+        at_text = utc_z(at)
+        code = "OWNER_AUTHORIZED_REPEAT_CAPTURE_RECOVERY"
+        detail = safe_failure_json(
+            code=code,
+            message="JONES authorized one additional pending capture transition for the named terminal job",
+            error_type="OwnerAuthorizedRecovery",
+        )
+        with self.database.transaction(immediate=True) as conn:
+            job = conn.execute(
+                "SELECT job_id FROM project_a_analysis_jobs WHERE job_id=?", (job_id,)
+            ).fetchone()
+            if job is None:
+                raise KeyError(job_id)
+            used = conn.execute(
+                "SELECT 1 FROM project_a_analysis_job_status_history "
+                "WHERE job_id=? AND failure_code=? LIMIT 1", (job_id, code),
+            ).fetchone()
+            if used is not None:
+                raise RuntimeError("repeat owner capture recovery is single-use")
+            prior = conn.execute(
+                "SELECT status,failure_code FROM project_a_analysis_job_status_history "
+                "WHERE job_id=? ORDER BY status_id DESC LIMIT 1", (job_id,)
+            ).fetchone()
+            if prior is None or prior["status"] != "TECHNICAL_FAILURE" \
+                    or prior["failure_code"] != "CAPTURE_RETRY_EXHAUSTED":
+                raise RuntimeError("capture job is not in the approved terminal state")
+            conn.execute(
+                "INSERT INTO project_a_analysis_job_status_history("
+                "job_id,status,recorded_at,worker_id,failure_code,detail) "
+                "VALUES (?,'PENDING_CAPTURE',?,?,?,?)",
+                (job_id, at_text, "OWNER:JONES", code, detail),
+            )
+            _audit(conn, at=at_text, action=code, job_id=job_id,
+                   document={"actor": actor, "single_use": True, "recovery_kind": "repeat"})
+        return {"job_id": job_id, "status": "PENDING_CAPTURE", "transition": code}
 
     def capture_failure(self, job_id: str, *, at: datetime, worker_id: str,
                         lease_token: str,
@@ -1542,7 +1592,12 @@ class AnalysisStore:
                    document={"decision": decision, "actor": "JONES"})
 
     def heartbeat(self, *, worker_id: str, provider_enabled: bool, at: datetime,
-                  error_code: str | None = None) -> None:
+                  error_code: str | None = None, loaded_revision: str = "UNKNOWN",
+                  process_started_at: str = "UNKNOWN") -> None:
+        if not loaded_revision or len(loaded_revision) > 64:
+            raise ValueError("loaded runtime revision is invalid")
+        if not process_started_at or len(process_started_at) > 40:
+            raise ValueError("runtime process start timestamp is invalid")
         with self.database.transaction(immediate=True) as conn:
             conn.execute(
                 "INSERT INTO project_a_analysis_worker_health(worker_id,pid,provider_enabled,last_heartbeat_at,last_error_code) "
@@ -1550,6 +1605,13 @@ class AnalysisStore:
                 "provider_enabled=excluded.provider_enabled,last_heartbeat_at=excluded.last_heartbeat_at,"
                 "last_error_code=excluded.last_error_code",
                 (worker_id, os.getpid(), int(provider_enabled), utc_z(at), error_code),
+            )
+            conn.execute(
+                "INSERT INTO project_a_analysis_worker_runtime(worker_id,loaded_revision,process_started_at,reported_at) "
+                "VALUES (?,?,?,?) ON CONFLICT(worker_id) DO UPDATE SET "
+                "loaded_revision=excluded.loaded_revision,process_started_at=excluded.process_started_at,"
+                "reported_at=excluded.reported_at",
+                (worker_id, loaded_revision, process_started_at, utc_z(at)),
             )
 
     def inspect_jobs(self, status: str | None = None) -> list[dict]:
@@ -1840,7 +1902,9 @@ class AnalysisStore:
         conn = self.database.connect()
         try:
             return [dict(row) for row in conn.execute(
-                "SELECT * FROM project_a_analysis_worker_health ORDER BY worker_id"
+                "SELECT h.*,r.loaded_revision,r.process_started_at,r.reported_at "
+                "FROM project_a_analysis_worker_health h LEFT JOIN project_a_analysis_worker_runtime r "
+                "ON r.worker_id=h.worker_id ORDER BY h.worker_id"
             ).fetchall()]
         finally:
             conn.close()
