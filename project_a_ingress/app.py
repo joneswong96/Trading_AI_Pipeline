@@ -22,6 +22,7 @@ from fastapi.responses import JSONResponse
 from ingest.project_a.config import ProjectAConfig
 from ingest.project_a.raw_producer_adapter import ProjectARawProducerAdapter, detect_raw_producer
 from project_a.case_database import ACTIVE_CASE_DATABASE, require_case_database
+from project_a.campaign_gate import CAMPAIGN_ID
 
 
 CASE_INGRESS_PATH = "/project-a/case/v1/recorded-receipt"
@@ -98,6 +99,7 @@ def create_case_ingress(
     enabled: bool = False,
     database_path: str | Path | None = None,
     bearer_token: str | None = None,
+    campaign_id: str = CAMPAIGN_ID,
     live: bool = False,
     clock: Callable[[], datetime] = _utc_now,
 ) -> FastAPI:
@@ -132,6 +134,7 @@ def create_case_ingress(
     target_path = require_case_database(database_path, surface="project_a_ingress") if live else _authorised_isolated_database(database_path)
     adapter = ProjectARawProducerAdapter(
         ProjectAConfig(database_path=target_path), clock=clock, natural_ingress=live,
+        campaign_id=campaign_id,
     )
     expected_authorization = "Bearer " + bearer_token
     request_times: deque[float] = deque()

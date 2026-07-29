@@ -28,7 +28,7 @@ from project_a.case_contract import is_case_creation_event
 from project_a.section2_pipeline import OfflineSection2Pipeline, Section2PipelineError
 from project_a_analysis.schema import ensure_schema as ensure_analysis_schema
 from project_a_analysis.case_schema import ensure_case_schema
-from project_a.campaign_gate import consume as consume_campaign_slot
+from project_a.campaign_gate import CAMPAIGN_ID, consume as consume_campaign_slot
 from project_a.campaign_gate import ensure_schema as ensure_campaign_schema
 from project_a_analysis.store import enqueue_analysis_trigger
 
@@ -461,11 +461,15 @@ class ProjectARawProducerStore:
 
 
 class ProjectARawProducerAdapter:
-    def __init__(self, config: ProjectAConfig, *, clock: Clock | None = None, natural_ingress: bool = False):
+    def __init__(
+        self, config: ProjectAConfig, *, clock: Clock | None = None,
+        natural_ingress: bool = False, campaign_id: str = CAMPAIGN_ID,
+    ):
         config.assert_safe()
         self.config = config
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.natural_ingress = natural_ingress
+        self.campaign_id = campaign_id
         self.store = ProjectARawProducerStore(
             config.database_path, applied_at=_iso(self.clock()),
         )
@@ -755,6 +759,7 @@ class ProjectARawProducerAdapter:
                     if self.natural_ingress and not consume_campaign_slot(
                         conn, ingest_id=ingest_id,
                         event_id=event.canonical_event_id, consumed_at=received_at,
+                        campaign_id=self.campaign_id,
                     ):
                         research_wake = False
                         case_result = {"campaign_blocked": True}

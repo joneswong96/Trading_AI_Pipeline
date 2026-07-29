@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ingest.project_a.config import ProjectAConfig
 from ingest.project_a.raw_producer_adapter import ProjectARawProducerAdapter
-from project_a.campaign_gate import arm, rollback
+from project_a.campaign_gate import A_NATURAL_01, A_NATURAL_02, arm, rollback, snapshot
 from ingest.project_a.database import ProjectADatabase
 
 
@@ -87,3 +87,27 @@ def test_rollback_closes_unused_slot_and_never_consumes(tmp_path):
     assert result.research_wake is False
     with ProjectADatabase(path).connect() as conn:
         assert conn.execute("SELECT status FROM project_a_natural_campaign_gate").fetchone()[0] == "CLOSED"
+
+
+def test_a_natural_02_is_explicit_and_preserves_consumed_a_natural_01(tmp_path):
+    path = tmp_path / "campaign-two.db"
+    adapter(path)
+    with ProjectADatabase(path).transaction(immediate=True) as conn:
+        arm(conn, campaign_id=A_NATURAL_01)
+    assert adapter(path).receive(raw(EVENT)).research_wake is True
+    with ProjectADatabase(path).transaction(immediate=True) as conn:
+        arm(conn, campaign_id=A_NATURAL_02)
+        assert snapshot(conn, campaign_id=A_NATURAL_01)["status"] == "CONSUMED"
+        assert snapshot(conn, campaign_id=A_NATURAL_02)["status"] == "ARMED"
+    second = tmp_path / "campaign-two-consume.db"
+    adapter(second)
+    with ProjectADatabase(second).transaction(immediate=True) as conn:
+        arm(conn, campaign_id=A_NATURAL_02)
+    result = ProjectARawProducerAdapter(
+        ProjectAConfig(database_path=second),
+        clock=lambda: datetime(2026, 7, 20, 1, 2, 5, tzinfo=timezone.utc),
+        natural_ingress=True, campaign_id=A_NATURAL_02,
+    ).receive(raw(EVENT))
+    assert result.research_wake is True
+    with ProjectADatabase(second).connect() as conn:
+        assert snapshot(conn, campaign_id=A_NATURAL_02)["status"] == "CONSUMED"
