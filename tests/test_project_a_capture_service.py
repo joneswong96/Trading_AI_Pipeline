@@ -694,6 +694,22 @@ def test_uncommitted_orphan_result_is_rejected_before_browser_access(tmp_path):
     assert capture.audit_store.audit()["records"][-1]["action"] == "CAPTURE_FAILED"
 
 
+def test_capture_failure_persists_code_and_message_without_secrets(tmp_path):
+    store = AuditStore(tmp_path / "audit.db")
+    store.record_failure(
+        "request-safe",
+        code="CHART_TYPE_MISMATCH",
+        message="expected standard_candles, observed volume_candles; authorization: Bearer SECRET_VALUE",
+        at="2026-07-29T01:00:00Z",
+    )
+    record = store.audit()["records"][-1]
+    assert record["detail_json"]
+    assert "CHART_TYPE_MISMATCH" in record["detail_json"]
+    assert "standard_candles" in record["detail_json"]
+    assert "SECRET_VALUE" not in record["detail_json"]
+    assert "Bearer SECRET_VALUE" not in record["detail_json"]
+
+
 def test_capture_timeout_is_audited_and_never_releases_to_parallel_capture(tmp_path):
     backend = FakeBackend()
     ticks = iter((0.0, 0.0, 46.0))

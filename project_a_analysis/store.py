@@ -19,6 +19,7 @@ from project_a.case_contract import CASE_TERMINAL_STATES, RENKO_MATERIAL_EVENTS,
 from project_a.product_contract import (
     TRAJECTORY_FIELDS, trajectory_template, validate_analysis_result, with_result_availability,
 )
+from project_a.failure_detail import safe_failure_json
 
 from .capability import degraded_evidence_gate, evidence_capabilities
 from .case_schema import ensure_case_schema
@@ -1070,7 +1071,7 @@ class AnalysisStore:
         if not 1 <= maximum_attempts <= 10:
             raise ValueError("maximum capture attempts must be 1..10")
         at_text = utc_z(at)
-        bounded_detail = str(detail)[:400]
+        bounded_detail = safe_failure_json(code=code, message=detail)
         with self.database.transaction(immediate=True) as conn:
             latest = conn.execute(
                 "SELECT status,worker_id,lease_expires_at FROM project_a_analysis_job_status_history WHERE job_id=? "

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from contracts import canonical_json
+from project_a.failure_detail import safe_failure_detail
 
 from .cdp import CaptureFailure
 
@@ -37,6 +38,7 @@ CREATE TABLE IF NOT EXISTS capture_audit (
   request_id TEXT,
   action TEXT NOT NULL,
   detail_sha256 TEXT NOT NULL,
+  detail_json TEXT,
   previous_hash TEXT,
   record_hash TEXT NOT NULL UNIQUE
 );
@@ -62,11 +64,19 @@ class AuditStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as conn:
             conn.executescript(SCHEMA)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(capture_audit)")}
+            if "detail_json" not in columns:
+                conn.execute("ALTER TABLE capture_audit ADD COLUMN detail_json TEXT")
+            prior = conn.execute(
+                "SELECT version,checksum FROM capture_service_meta ORDER BY version DESC LIMIT 1"
+            ).fetchone()
+            if prior is not None and prior[0] < 2:
+                conn.execute("DELETE FROM capture_service_meta")
             conn.execute(
-                "INSERT OR IGNORE INTO capture_service_meta(version,checksum) VALUES (1,?)",
+                "INSERT OR IGNORE INTO capture_service_meta(version,checksum) VALUES (2,?)",
                 (SCHEMA_SHA256,),
             )
-            row = conn.execute("SELECT checksum FROM capture_service_meta WHERE version=1").fetchone()
+            row = conn.execute("SELECT checksum FROM capture_service_meta WHERE version=2").fetchone()
             if row is None or row[0] != SCHEMA_SHA256:
                 raise RuntimeError("capture service schema checksum mismatch")
 
@@ -97,9 +107,9 @@ class AuditStore:
         })
         record_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
         conn.execute(
-            "INSERT INTO capture_audit(recorded_at,request_id,action,detail_sha256,previous_hash,record_hash) "
-            "VALUES (?,?,?,?,?,?)",
-            (at, request_id, action, detail_sha, previous, record_hash),
+            "INSERT INTO capture_audit(recorded_at,request_id,action,detail_sha256,detail_json,previous_hash,record_hash) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (at, request_id, action, detail_sha, canonical_json(detail), previous, record_hash),
         )
 
     def begin_request(self, request_id: str, request: dict[str, Any], *, at: str) -> tuple[str, dict[str, str] | None]:
@@ -153,10 +163,11 @@ class AuditStore:
             self._append(conn, at=completed_at, request_id=request_id, action="CAPTURE_COMPLETED",
                          detail={"result_sha256": result_sha256, "relative_path": relative_path})
 
-    def record_failure(self, request_id: str | None, *, code: str, at: str) -> None:
+    def record_failure(self, request_id: str | None, *, code: str, message: str = "", at: str) -> None:
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            self._append(conn, at=at, request_id=request_id, action="CAPTURE_FAILED", detail={"code": code})
+            self._append(conn, at=at, request_id=request_id, action="CAPTURE_FAILED",
+                         detail=safe_failure_detail(code=code, message=message))
 
     def record_preflight(self, *, manifest_sha256: str, at: str) -> None:
         with self.connect() as conn:

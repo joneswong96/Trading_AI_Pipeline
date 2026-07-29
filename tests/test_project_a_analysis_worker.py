@@ -27,6 +27,7 @@ from project_a_analysis.provider import (
 from project_a_analysis.store import AnalysisStore, CapturedEvidence
 from project_a_analysis.worker import AnalysisWorker, McpToolCapture, main as worker_main
 import project_a_analysis.worker as worker_module
+from project_a_capture_service.cdp import CaptureFailure
 
 
 ROOT = Path(__file__).parents[1]
@@ -445,6 +446,36 @@ def test_capture_failure_uses_durable_backoff_without_provider_call(tmp_path):
     assert provider.calls == []
     clock.value += timedelta(seconds=31)
     assert len(store.pending_capture_jobs(at=clock())) == 1
+
+
+def test_capture_failure_persists_underlying_code_and_safe_message(tmp_path):
+    path, clock, ingest, store, capture, provider, worker = make_system(tmp_path)
+    ingest.receive(raw(liq()))
+
+    class StrictMismatch:
+        def capture(self, _job):
+            raise CaptureFailure(
+                "CHART_TYPE_MISMATCH",
+                "cpPWuLlN/5m expected standard_candles, observed volume_candles; token=SECRET_VALUE",
+                retryable=False,
+            )
+
+    failing = AnalysisWorker(
+        store=store, capture=StrictMismatch(), provider=provider,
+        worker_id="strict-mismatch", clock=clock,
+    )
+    assert failing.tick()["failure_code"] == "CHART_TYPE_MISMATCH"
+    conn = store.database.connect()
+    try:
+        row = conn.execute(
+            "SELECT failure_code,detail FROM project_a_analysis_job_status_history "
+            "WHERE status='PENDING_CAPTURE' ORDER BY status_id DESC LIMIT 1"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row["failure_code"] == "CHART_TYPE_MISMATCH"
+    assert "standard_candles" in row["detail"]
+    assert "SECRET_VALUE" not in row["detail"]
 
 
 def test_capture_claim_is_atomic_and_requires_exact_lease_owner(tmp_path):

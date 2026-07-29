@@ -28,6 +28,7 @@ from contracts import canonical_json
 from project_a.case_database import ACTIVE_CASE_DATABASE, require_case_database
 from project_a.runtime import enforce_python_floor
 from project_a_capture_service.cdp import SCRIPT_ID, SCRIPT_SHA256, SCRIPT_VERSION
+from project_a_capture_service.cdp import CaptureFailure
 from project_a_capture_service.schemas import (
     CAPTURE_INPUT_SCHEMA, CAPTURE_OUTPUT_SCHEMA, CAPTURE_PLAN_VERSION, CDP_ENDPOINT, TOOL_NAME,
 )
@@ -327,10 +328,12 @@ class AnalysisWorker:
                 captures += 1
             except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
                 try:
+                    failure_code = exc.code if isinstance(exc, CaptureFailure) else "CAPTURE_INTEGRITY_FAILURE"
+                    failure_message = exc.detail if isinstance(exc, CaptureFailure) else str(exc)
                     retry = self.store.capture_failure(
                         pending["job_id"], at=self.clock(), worker_id=self.worker_id,
                         lease_token=pending["capture_lease_token"],
-                        code="CAPTURE_INTEGRITY_FAILURE", detail=str(exc),
+                        code=failure_code, detail=failure_message,
                         maximum_attempts=int(os.getenv("PROJECT_A_CAPTURE_MAX_ATTEMPTS", "5")),
                     )
                 except RuntimeError:

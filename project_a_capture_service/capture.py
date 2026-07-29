@@ -713,7 +713,9 @@ class CaptureEngine:
             self._write_immutable(result_path, result_document.encode("utf-8"))
             return CapturedPackage(result, tuple(image_bytes))
         except CaptureFailure as exc:
-            self.audit_store.record_failure(request.request_id, code=exc.code, at=utc_z(self.clock()))
+            self.audit_store.record_failure(
+                request.request_id, code=exc.code, message=exc.detail, at=utc_z(self.clock())
+            )
             raise
 
     def preflight(self) -> dict[str, Any]:

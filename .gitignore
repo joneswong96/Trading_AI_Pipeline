@@ -1,6 +1,7 @@
 .env
 __pycache__/
 *.pyc
+uv.lock
 .pytest_cache/
 storage/screenshots/*
 storage/json/*
