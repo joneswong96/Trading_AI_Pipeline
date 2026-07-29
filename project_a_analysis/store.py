@@ -30,6 +30,7 @@ from .story_memory import build_story_memory
 ONE_SHOT_CAPTURE_RECOVERY_JOB_ID = "job_d9747730e242d92b64240a6fc23857ab"
 OWNER_CAPTURE_RECOVERY_CONFIRMATION = "OWNER-AUTHORIZED-ONE-SHOT-RECOVERY"
 OWNER_REPEAT_CAPTURE_RECOVERY_CONFIRMATION = "OWNER-AUTHORIZED-REPEAT-CAPTURE-RECOVERY"
+OWNER_FINAL_CAPTURE_DIAGNOSTIC_CONFIRMATION = "OWNER-AUTHORIZED-FINAL-CAPTURE-DIAGNOSTIC"
 
 
 def utc_z(value: datetime) -> str:
@@ -1162,6 +1163,46 @@ class AnalysisStore:
             )
             _audit(conn, at=at_text, action=code, job_id=job_id,
                    document={"actor": actor, "single_use": True, "recovery_kind": "repeat"})
+        return {"job_id": job_id, "status": "PENDING_CAPTURE", "transition": code}
+
+    def recover_terminal_capture_job_final_diagnostic(self, job_id: str, *, at: datetime,
+                                                       actor: str, confirmation: str) -> dict[str, str]:
+        """Append the sole final diagnostic re-claim authorized by this mission."""
+        if job_id != ONE_SHOT_CAPTURE_RECOVERY_JOB_ID:
+            raise PermissionError("capture recovery job is not owner-approved")
+        if actor != "JONES" or confirmation != OWNER_FINAL_CAPTURE_DIAGNOSTIC_CONFIRMATION:
+            raise PermissionError("final capture diagnostic confirmation is invalid")
+        at_text = utc_z(at)
+        code = "OWNER_AUTHORIZED_FINAL_CAPTURE_DIAGNOSTIC"
+        detail = safe_failure_json(
+            code=code,
+            message="JONES authorized one final diagnostic pending capture transition for the named terminal job",
+            error_type="OwnerAuthorizedRecovery",
+        )
+        with self.database.transaction(immediate=True) as conn:
+            job = conn.execute("SELECT job_id FROM project_a_analysis_jobs WHERE job_id=?", (job_id,)).fetchone()
+            if job is None:
+                raise KeyError(job_id)
+            if conn.execute(
+                "SELECT 1 FROM project_a_analysis_job_status_history WHERE job_id=? AND failure_code=? LIMIT 1",
+                (job_id, code),
+            ).fetchone() is not None:
+                raise RuntimeError("final owner capture diagnostic is single-use")
+            prior = conn.execute(
+                "SELECT status,failure_code FROM project_a_analysis_job_status_history "
+                "WHERE job_id=? ORDER BY status_id DESC LIMIT 1", (job_id,),
+            ).fetchone()
+            if prior is None or prior["status"] != "TECHNICAL_FAILURE" \
+                    or prior["failure_code"] != "CAPTURE_RETRY_EXHAUSTED":
+                raise RuntimeError("capture job is not in the approved terminal state")
+            conn.execute(
+                "INSERT INTO project_a_analysis_job_status_history("
+                "job_id,status,recorded_at,worker_id,failure_code,detail) "
+                "VALUES (?,'PENDING_CAPTURE',?,?,?,?)",
+                (job_id, at_text, "OWNER:JONES", code, detail),
+            )
+            _audit(conn, at=at_text, action=code, job_id=job_id,
+                   document={"actor": actor, "single_use": True, "recovery_kind": "final_diagnostic"})
         return {"job_id": job_id, "status": "PENDING_CAPTURE", "transition": code}
 
     def capture_failure(self, job_id: str, *, at: datetime, worker_id: str,

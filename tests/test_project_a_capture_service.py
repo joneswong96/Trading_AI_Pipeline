@@ -734,6 +734,26 @@ def test_capture_failure_persists_code_and_message_without_secrets(tmp_path):
     assert "Bearer SECRET_VALUE" not in record["detail_json"]
 
 
+def test_expired_request_is_audited_before_request_ledger_admission(tmp_path):
+    capture, backend = engine(tmp_path)
+    original = request()
+    old_time = "2026-07-22T01:00:00.000Z"
+    expired = original.model_copy(update={
+        "event_timestamp": old_time,
+        "liquidity_event_facts": original.liquidity_event_facts.model_copy(
+            update={"source_bar_time": old_time}
+        ),
+    })
+    with pytest.raises(CaptureFailure, match="REQUEST_EXPIRED") as failure:
+        capture.capture(expired)
+    assert "stage=request_validation" in failure.value.detail
+    assert "layout_id=not_reached" in failure.value.detail
+    assert backend.read_calls == 0 and backend.screenshot_calls == 0
+    record = capture.audit_store.audit()["records"][-1]
+    assert record["action"] == "CAPTURE_FAILED"
+    assert "REQUEST_EXPIRED" in record["detail_json"]
+
+
 def test_capture_timeout_is_audited_and_never_releases_to_parallel_capture(tmp_path):
     backend = FakeBackend()
     ticks = iter((0.0, 0.0, 46.0))

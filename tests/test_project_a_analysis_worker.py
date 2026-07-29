@@ -27,7 +27,8 @@ from project_a_analysis.provider import (
 )
 from project_a_analysis.store import (
     AnalysisStore, CapturedEvidence, OWNER_CAPTURE_RECOVERY_CONFIRMATION,
-    ONE_SHOT_CAPTURE_RECOVERY_JOB_ID, OWNER_REPEAT_CAPTURE_RECOVERY_CONFIRMATION,
+    ONE_SHOT_CAPTURE_RECOVERY_JOB_ID, OWNER_FINAL_CAPTURE_DIAGNOSTIC_CONFIRMATION,
+    OWNER_REPEAT_CAPTURE_RECOVERY_CONFIRMATION,
 )
 from project_a_analysis.worker import AnalysisWorker, McpToolCapture, main as worker_main
 import project_a_analysis.worker as worker_module
@@ -610,6 +611,25 @@ def test_owner_capture_recovery_is_named_single_use_and_append_only(tmp_path, mo
         store.recover_terminal_capture_job_repeat(
             approved_job_id, at=clock(), actor="JONES",
             confirmation=OWNER_REPEAT_CAPTURE_RECOVERY_CONFIRMATION,
+        )
+    clock.value += timedelta(seconds=1)
+    claimed = store.claim_capture_job(worker_id="final-diagnostic-worker", at=clock())
+    assert claimed is not None
+    store.capture_failure(
+        approved_job_id, at=clock(), worker_id="final-diagnostic-worker",
+        lease_token=claimed["capture_lease_token"], code="REQUEST_EXPIRED",
+        detail="stage=request_validation layout_id=not_reached timeframe=not_reached expected_event_age_seconds=-5..1800 observed_event_age_seconds=7200",
+        maximum_attempts=1,
+    )
+    diagnostic = store.recover_terminal_capture_job_final_diagnostic(
+        approved_job_id, at=clock(), actor="JONES",
+        confirmation=OWNER_FINAL_CAPTURE_DIAGNOSTIC_CONFIRMATION,
+    )
+    assert diagnostic["transition"] == "OWNER_AUTHORIZED_FINAL_CAPTURE_DIAGNOSTIC"
+    with pytest.raises(RuntimeError, match="single-use"):
+        store.recover_terminal_capture_job_final_diagnostic(
+            approved_job_id, at=clock(), actor="JONES",
+            confirmation=OWNER_FINAL_CAPTURE_DIAGNOSTIC_CONFIRMATION,
         )
 
 

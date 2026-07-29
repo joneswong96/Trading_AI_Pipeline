@@ -11,7 +11,8 @@ from project_a.runtime import enforce_python_floor
 
 from .provider import request_manifest_sha256
 from .store import (
-    AnalysisStore, OWNER_CAPTURE_RECOVERY_CONFIRMATION, OWNER_REPEAT_CAPTURE_RECOVERY_CONFIRMATION,
+    AnalysisStore, OWNER_CAPTURE_RECOVERY_CONFIRMATION, OWNER_FINAL_CAPTURE_DIAGNOSTIC_CONFIRMATION,
+    OWNER_REPEAT_CAPTURE_RECOVERY_CONFIRMATION,
 )
 
 
@@ -41,6 +42,11 @@ def _parser() -> argparse.ArgumentParser:
     repeat.add_argument("--actor", required=True, choices=("JONES",))
     repeat.add_argument("--confirmation", required=True,
                         choices=(OWNER_REPEAT_CAPTURE_RECOVERY_CONFIRMATION,))
+    final_diagnostic = commands.add_parser("recover-capture-final-diagnostic")
+    final_diagnostic.add_argument("--job-id", required=True)
+    final_diagnostic.add_argument("--actor", required=True, choices=("JONES",))
+    final_diagnostic.add_argument("--confirmation", required=True,
+                                  choices=(OWNER_FINAL_CAPTURE_DIAGNOSTIC_CONFIRMATION,))
     return parser
 
 
@@ -78,6 +84,11 @@ def main(argv=None) -> int:
         )
     elif args.command == "recover-capture-repeat":
         value = store.recover_terminal_capture_job_repeat(
+            args.job_id, at=datetime.now(timezone.utc), actor=args.actor,
+            confirmation=args.confirmation,
+        )
+    elif args.command == "recover-capture-final-diagnostic":
+        value = store.recover_terminal_capture_job_final_diagnostic(
             args.job_id, at=datetime.now(timezone.utc), actor=args.actor,
             confirmation=args.confirmation,
         )

@@ -554,19 +554,32 @@ class CaptureEngine:
     def capture(self, request: CaptureToolRequest) -> CapturedPackage:
         started = self.clock().astimezone(timezone.utc)
         deadline = self.monotonic() + self.timeout_seconds
+
+        def fail_before_request(code: str, detail: str, *, retryable: bool = False) -> None:
+            """Audit validation failures that occur before request-ledger admission."""
+            self.audit_store.record_failure(
+                request.request_id, code=code, message=detail, at=utc_z(self.clock()),
+            )
+            raise CaptureFailure(code, detail, retryable=retryable)
+
         event_at = datetime.fromisoformat(request.event_timestamp[:-1] + "+00:00").astimezone(timezone.utc)
         liq_event_at = datetime.fromisoformat(
             request.liquidity_event_facts.source_bar_time[:-1] + "+00:00"
         ).astimezone(timezone.utc)
         if request.stage == "LIQ_BASELINE" and liq_event_at != event_at:
-            raise CaptureFailure(
+            fail_before_request(
                 "CAPTURE_PLAN_MISMATCH",
-                "LIQ baseline timestamp does not match immutable event facts",
-                retryable=False,
+                "stage=request_validation layout_id=not_reached timeframe=not_reached "
+                "expected_source_time=event_timestamp observed_source_time=mismatch",
             )
         event_age = started - event_at
         if event_age < timedelta(seconds=-5) or event_age > timedelta(minutes=30):
-            raise CaptureFailure("REQUEST_EXPIRED", "event timestamp is future-dated or older than 30 minutes", retryable=False)
+            fail_before_request(
+                "REQUEST_EXPIRED",
+                "stage=request_validation layout_id=not_reached timeframe=not_reached "
+                "expected_event_age_seconds=-5..1800 "
+                f"observed_event_age_seconds={int(event_age.total_seconds())}",
+            )
         request_document = request.model_dump(mode="json")
         _, replay = self.audit_store.begin_request(request.request_id, request_document, at=utc_z(started))
         if replay:
