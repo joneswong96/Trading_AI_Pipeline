@@ -24,9 +24,13 @@ from project_a_analysis.provider import (
     ProviderResponse,
     build_request_document,
 )
-from project_a_analysis.store import AnalysisStore, CapturedEvidence
+from project_a_analysis.store import (
+    AnalysisStore, CapturedEvidence, OWNER_CAPTURE_RECOVERY_CONFIRMATION,
+    ONE_SHOT_CAPTURE_RECOVERY_JOB_ID,
+)
 from project_a_analysis.worker import AnalysisWorker, McpToolCapture, main as worker_main
 import project_a_analysis.worker as worker_module
+import project_a_analysis.store as store_module
 from project_a_capture_service.cdp import CaptureFailure
 
 
@@ -541,6 +545,49 @@ def test_capture_failure_is_quarantined_after_bounded_retries(tmp_path):
     }
     assert len(store.inspect_jobs("TECHNICAL_FAILURE")) == 1
     assert provider.calls == []
+
+
+def test_owner_capture_recovery_is_named_single_use_and_append_only(tmp_path, monkeypatch):
+    path, clock, ingest, store, capture, provider, worker = make_system(tmp_path)
+    ingest.receive(raw(liq()))
+    blocked = AnalysisWorker(
+        store=store, capture=FailingCapture(), provider=provider,
+        worker_id="capture-exhaustion", clock=clock,
+    )
+    for delay in (31, 61, 121, 241):
+        assert blocked.tick()["status"] == "PENDING_CAPTURE"
+        clock.value += timedelta(seconds=delay)
+    assert blocked.tick()["status"] == "TECHNICAL_FAILURE"
+    approved_job_id = store.inspect_jobs("TECHNICAL_FAILURE")[0]["job_id"]
+    monkeypatch.setattr(store_module, "ONE_SHOT_CAPTURE_RECOVERY_JOB_ID", approved_job_id)
+
+    recovered = store.recover_terminal_capture_job(
+        approved_job_id, at=clock(), actor="JONES",
+        confirmation=OWNER_CAPTURE_RECOVERY_CONFIRMATION,
+    )
+    assert recovered["transition"] == "OWNER_AUTHORIZED_CAPTURE_RECOVERY"
+    history = store.database.connect()
+    try:
+        rows = history.execute(
+            "SELECT status,worker_id,failure_code,detail FROM "
+            "project_a_analysis_job_status_history ORDER BY status_id"
+        ).fetchall()
+    finally:
+        history.close()
+    assert rows[-1]["status"] == "PENDING_CAPTURE"
+    assert rows[-1]["worker_id"] == "OWNER:JONES"
+    assert rows[-1]["failure_code"] == "OWNER_AUTHORIZED_CAPTURE_RECOVERY"
+    assert "single_use" not in rows[-1]["detail"]
+    with pytest.raises(RuntimeError, match="single-use"):
+        store.recover_terminal_capture_job(
+            approved_job_id, at=clock(), actor="JONES",
+            confirmation=OWNER_CAPTURE_RECOVERY_CONFIRMATION,
+        )
+    with pytest.raises(PermissionError, match="not owner-approved"):
+        store.recover_terminal_capture_job(
+            "job_not_approved", at=clock(), actor="JONES",
+            confirmation=OWNER_CAPTURE_RECOVERY_CONFIRMATION,
+        )
 
 
 @pytest.mark.parametrize("code", ["MODEL_TIMEOUT", "RATE_LIMITED", "PROVIDER_UNAVAILABLE"])

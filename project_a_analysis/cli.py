@@ -10,7 +10,9 @@ from project_a.case_database import ACTIVE_CASE_DATABASE, require_case_database
 from project_a.runtime import enforce_python_floor
 
 from .provider import request_manifest_sha256
-from .store import AnalysisStore
+from .store import (
+    AnalysisStore, OWNER_CAPTURE_RECOVERY_CONFIRMATION,
+)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -29,6 +31,11 @@ def _parser() -> argparse.ArgumentParser:
     decision = commands.add_parser("decision")
     decision.add_argument("--story-id", required=True)
     decision.add_argument("--value", required=True, choices=("ENTERED", "SKIPPED"))
+    recovery = commands.add_parser("recover-capture")
+    recovery.add_argument("--job-id", required=True)
+    recovery.add_argument("--actor", required=True, choices=("JONES",))
+    recovery.add_argument("--confirmation", required=True,
+                          choices=(OWNER_CAPTURE_RECOVERY_CONFIRMATION,))
     return parser
 
 
@@ -59,6 +66,11 @@ def main(argv=None) -> int:
             "e1_count": job["e1_count"],
             "image_count": len(evidence.images),
         }
+    elif args.command == "recover-capture":
+        value = store.recover_terminal_capture_job(
+            args.job_id, at=datetime.now(timezone.utc), actor=args.actor,
+            confirmation=args.confirmation,
+        )
     else:
         store.close_story(
             args.story_id, decision=args.value, at=datetime.now(timezone.utc), actor="JONES"

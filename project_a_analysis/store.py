@@ -27,6 +27,10 @@ from .schema import ensure_schema
 from .story_memory import build_story_memory
 
 
+ONE_SHOT_CAPTURE_RECOVERY_JOB_ID = "job_d9747730e242d92b64240a6fc23857ab"
+OWNER_CAPTURE_RECOVERY_CONFIRMATION = "OWNER-AUTHORIZED-ONE-SHOT-RECOVERY"
+
+
 def utc_z(value: datetime) -> str:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("timestamp must be timezone-aware")
@@ -1064,6 +1068,51 @@ class AnalysisStore:
             result = dict(row)
             result["capture_lease_token"] = lease_token
             return result
+
+    def recover_terminal_capture_job(self, job_id: str, *, at: datetime,
+                                     actor: str,
+                                     confirmation: str) -> dict[str, str]:
+        """Append one explicit owner recovery transition for the sole approved job."""
+        if job_id != ONE_SHOT_CAPTURE_RECOVERY_JOB_ID:
+            raise PermissionError("capture recovery job is not owner-approved")
+        if actor != "JONES" or confirmation != OWNER_CAPTURE_RECOVERY_CONFIRMATION:
+            raise PermissionError("owner capture recovery confirmation is invalid")
+        at_text = utc_z(at)
+        detail = safe_failure_json(
+            code="OWNER_AUTHORIZED_CAPTURE_RECOVERY",
+            message="JONES authorized one pending capture transition for the named terminal job",
+            error_type="OwnerAuthorizedRecovery",
+        )
+        with self.database.transaction(immediate=True) as conn:
+            job = conn.execute(
+                "SELECT job_id FROM project_a_analysis_jobs WHERE job_id=?", (job_id,)
+            ).fetchone()
+            if job is None:
+                raise KeyError(job_id)
+            used = conn.execute(
+                "SELECT 1 FROM project_a_analysis_job_status_history "
+                "WHERE job_id=? AND failure_code='OWNER_AUTHORIZED_CAPTURE_RECOVERY' LIMIT 1",
+                (job_id,),
+            ).fetchone()
+            if used is not None:
+                raise RuntimeError("owner capture recovery is single-use")
+            prior = conn.execute(
+                "SELECT status,failure_code FROM project_a_analysis_job_status_history "
+                "WHERE job_id=? ORDER BY status_id DESC LIMIT 1", (job_id,)
+            ).fetchone()
+            if prior is None or prior["status"] != "TECHNICAL_FAILURE" \
+                    or prior["failure_code"] != "CAPTURE_RETRY_EXHAUSTED":
+                raise RuntimeError("capture job is not in the approved terminal state")
+            conn.execute(
+                "INSERT INTO project_a_analysis_job_status_history(" 
+                "job_id,status,recorded_at,worker_id,failure_code,detail) "
+                "VALUES (?,'PENDING_CAPTURE',?,?,?,?)",
+                (job_id, at_text, "OWNER:JONES", "OWNER_AUTHORIZED_CAPTURE_RECOVERY", detail),
+            )
+            _audit(conn, at=at_text, action="OWNER_AUTHORIZED_CAPTURE_RECOVERY", job_id=job_id,
+                   document={"actor": actor, "single_use": True})
+        return {"job_id": job_id, "status": "PENDING_CAPTURE",
+                "transition": "OWNER_AUTHORIZED_CAPTURE_RECOVERY"}
 
     def capture_failure(self, job_id: str, *, at: datetime, worker_id: str,
                         lease_token: str,
