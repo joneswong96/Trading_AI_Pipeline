@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -105,9 +107,30 @@ def _health(*, authenticated: bool, backend: CredentialBackend | None = None,
         headers.clear()
 
 
+def _runtime_attestation(*, backend: CredentialBackend, target: str = CREDENTIAL_TARGET) -> dict[str, str]:
+    """Read the service's startup-captured revision without exposing the token."""
+    token = ""
+    headers: dict[str, str] = {}
+    try:
+        token = read_capture_token(backend, target=target)
+        headers["Authorization"] = "Bearer " + token
+        with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
+            response = client.get("http://127.0.0.1:8765/health", headers=headers)
+        if response.status_code != 200:
+            raise CredentialError("capture runtime attestation is unavailable")
+        value = response.json()
+        revision = value.get("loaded_revision") if isinstance(value, dict) else None
+        if not isinstance(revision, str) or (revision != "UNKNOWN" and not re.fullmatch(r"[0-9a-f]{40}", revision)):
+            raise CredentialError("capture runtime revision is invalid")
+        return {"service": "project-a-read-only-capture", "loaded_revision": revision}
+    finally:
+        token = ""
+        headers.clear()
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("status", "create", "launch", "launch-worker", "delete", "unauthenticated-health", "authenticated-health"))
+    parser.add_argument("command", choices=("status", "create", "launch", "launch-worker", "delete", "unauthenticated-health", "authenticated-health", "runtime-attestation"))
     parser.add_argument("--capture-pid", type=int)
     parser.add_argument("--target", default=CREDENTIAL_TARGET)
     return parser
@@ -142,6 +165,8 @@ def main(argv: list[str] | None = None, *, backend: CredentialBackend | None = N
             _, status, _ = _health(authenticated=False)
             print("authentication_rejected" if status == 401 else "authentication_unexpected")
             return 0 if status == 401 else 2
+        elif args.command == "runtime-attestation":
+            print(json.dumps(_runtime_attestation(backend=store, target=args.target), sort_keys=True))
         else:
             ok, status, plan = _health(authenticated=True, backend=store, target=args.target)
             print("authenticated_health_ok" if ok and plan == CAPTURE_PLAN_VERSION else "authenticated_health_failed")

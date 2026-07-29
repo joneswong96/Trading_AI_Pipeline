@@ -60,6 +60,7 @@ Start the capture service only through the credential-aware launcher:
 py -3.11 -m project_a_capture_service.secure_launcher launch
 py -3.11 -m project_a_capture_service.secure_launcher unauthenticated-health
 py -3.11 -m project_a_capture_service.secure_launcher authenticated-health
+py -3.11 -m project_a_capture_service.secure_launcher runtime-attestation
 ```
 
 After verifying its sole loopback listener PID, start the worker through the

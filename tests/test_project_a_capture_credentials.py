@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -97,6 +98,26 @@ def test_launcher_errors_and_output_do_not_echo_secret(capsys):
 
     assert launcher.main(["launch"], backend=vault, popen=boom) == 2
     assert TOKEN not in capsys.readouterr().out
+
+
+def test_runtime_attestation_prints_only_revision(monkeypatch, capsys):
+    vault = MemoryVault({credentials.CREDENTIAL_TARGET: TOKEN})
+
+    class Client:
+        def __init__(self, **_kwargs):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *_args):
+            return None
+        def get(self, _url, *, headers):
+            assert headers["Authorization"].endswith(TOKEN)
+            return SimpleNamespace(status_code=200, json=lambda: {"loaded_revision": "a" * 40})
+
+    monkeypatch.setattr(launcher.httpx, "Client", Client)
+    assert launcher.main(["runtime-attestation"], backend=vault) == 0
+    output = capsys.readouterr().out
+    assert '"loaded_revision": "' in output and TOKEN not in output
 
 
 def test_create_never_overwrites_and_no_plaintext_artifact(tmp_path, monkeypatch):

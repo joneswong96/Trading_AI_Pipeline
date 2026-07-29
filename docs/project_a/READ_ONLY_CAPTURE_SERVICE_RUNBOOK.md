@@ -57,12 +57,16 @@ Authenticated health and exact MCP schema check:
 ```powershell
 py -3.11 -m project_a_capture_service.secure_launcher unauthenticated-health
 py -3.11 -m project_a_capture_service.secure_launcher authenticated-health
+py -3.11 -m project_a_capture_service.secure_launcher runtime-attestation
 ```
 
 The first command must report `authentication_rejected`; the second must report
 `authenticated_health_ok`. Neither makes a capture request. A browser preflight
 uses CDP page scripts and screenshot operations, so perform it only when that
 separate activity is explicitly authorised.
+
+`runtime-attestation` prints only the service's startup-captured Git revision;
+it does not print or persist the capture token.
 
 Read-only production 9333 preflight (separate authorization required):
 
