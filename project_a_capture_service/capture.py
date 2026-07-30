@@ -329,6 +329,23 @@ def _fields_for(
             }
             if any(len(values) < 3 for values in fields["price_path"].values()):
                 raise CaptureFailure("STRUCTURED_READ_INCOMPLETE", "price path has fewer than three closed bars")
+        if "recent_bars" in request["fields"]:
+            # Bounded, closed 5s evidence for deterministic hypothetical structure stops.
+            if timeframes != ["5s"]:
+                raise CaptureFailure("CAPTURE_PLAN_MISMATCH", "recent bars are only approved for 5s")
+            raw = charts["5s"].get("recent_closed_bars", [])
+            if not isinstance(raw, list) or len(raw) < 25:
+                raise CaptureFailure("STRUCTURED_READ_INCOMPLETE", "recent bars has fewer than 25 closed bars")
+            bars = []
+            # Chart adapters are allowed to return either newest-first or
+            # chronological bars. Sort first, then retain the most recent 25.
+            ordered_raw = sorted(raw, key=lambda item: _source_time(_bar({"closed_bar": item}, "closed_bar")))
+            for item in ordered_raw[-25:]:
+                bar = _bar({"closed_bar": item}, "closed_bar")
+                bars.append({"source_bar_time": _source_time(bar), "open": bar["open"],
+                             "high": bar["high"], "low": bar["low"], "close": bar["close"],
+                             "confirmed": True})
+            fields["recent_bars"] = sorted(bars, key=lambda item: item["source_bar_time"])
     elif kind == "STANDARD_MACD":
         macd: dict[str, float] = {}
         signal: dict[str, float] = {}

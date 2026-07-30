@@ -28,6 +28,7 @@ from project_a.durable_outputs import (
 
 from .capability import degraded_evidence_gate, evidence_capabilities
 from .case_schema import ensure_case_schema
+from .outcomes import OutcomeStore, create_candidate, ensure_outcome_schema
 from .schema import ensure_routing_ledger_schema, ensure_runtime_attestation_schema, ensure_schema
 from .story_memory import build_story_memory
 
@@ -1077,9 +1078,11 @@ class AnalysisStore:
             ensure_runtime_attestation_schema(conn)
             ensure_routing_ledger_schema(conn)
             ensure_case_schema(conn, applied)
+            ensure_outcome_schema(conn)
             ensure_durable_output_schema(conn)
         finally:
             conn.close()
+        self.outcomes = OutcomeStore(self.database)
 
     def pending_capture_jobs(self, *, at: datetime | None = None) -> tuple[dict[str, Any], ...]:
         at_text = utc_z(at or datetime.now(timezone.utc))
@@ -1532,7 +1535,6 @@ class AnalysisStore:
             return value
         finally:
             conn.close()
-
     def record_routing_candidate(self, *, job: dict, attempt_number: int, role: str,
                                  route: str, model: str, reasoning_effort: str,
                                  request_manifest_sha256: str, client_request_id: str,
@@ -1723,6 +1725,26 @@ class AnalysisStore:
             effective_grade = {**grade, "grade": gate["effective_grade"],
                                "entry_decision": gate["effective_entry_decision"]}
             effective_grade_json = canonical_json(effective_grade)
+            capture = conn.execute(
+                "SELECT completed_at,manifest_sha256,structured_evidence_json "
+                "FROM project_a_analysis_captures "
+                "WHERE job_id=?", (job["job_id"],)
+            ).fetchone()
+            closed = conn.execute(
+                "SELECT 1 FROM project_a_story_state_history "
+                "WHERE story_id=? AND status='CLOSED' LIMIT 1",
+                (job["story_id"],),
+            ).fetchone() is not None
+            # Candidate creation is deliberately before output enqueueing and within
+            # this transaction: each material executable E1 remains independent.
+            candidate_summary = (
+                None
+                if closed
+                else create_candidate(
+                    conn, job=job, grade=grade, effective_grade=effective_grade,
+                    capture=dict(capture) if capture else None, at=at_text,
+                )
+            )
             previous = conn.execute(
                 "SELECT * FROM project_a_story_state_history WHERE story_id=? "
                 "ORDER BY state_id DESC LIMIT 1", (job["story_id"],),
@@ -1745,10 +1767,6 @@ class AnalysisStore:
                 job["analysis_id"] if job["stage"] == "LIQ_BASELINE" else
                 previous["liquidity_baseline_analysis_id"] if previous else None
             )
-            closed = conn.execute(
-                "SELECT 1 FROM project_a_story_state_history WHERE story_id=? AND status='CLOSED' LIMIT 1",
-                (job["story_id"],),
-            ).fetchone() is not None
             if not closed:
                 conn.execute(
                     "INSERT INTO project_a_story_state_history(story_id,analysis_id,status,e1_count,"
@@ -1785,7 +1803,8 @@ class AnalysisStore:
                              "degraded_evidence": gate["evidence_status"] == "DEGRADED_EVIDENCE",
                              "missing_capabilities": gate["missing_capabilities"],
                              "capability_cap_reason": gate["cap_reason"],
-                             "supporting_evidence_debt": gate["supporting_evidence_debt"]})
+                             "supporting_evidence_debt": gate["supporting_evidence_debt"],
+                             "hypothetical_candidate": candidate_summary})
 
     def technical_failure(self, job: dict, *, code: str, detail: str, at: datetime,
                           model: str | None = None) -> None:

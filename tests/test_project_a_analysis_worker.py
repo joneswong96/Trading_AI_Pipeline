@@ -151,6 +151,28 @@ class CompleteCapture:
                 fields["symbol"] = request["source"]["symbol"]
             if "feed" in fields:
                 fields["feed"] = request["source"]["feed"]
+            if request["request_id"] == "read_9333_renko_5s":
+                fields.update({
+                    "signal_price": 3400.0,
+                    "source_bar_time": "2026-07-20T01:02:00.000Z",
+                    "confirmed": True,
+                })
+            if request["request_id"] == "read_9333_xau_5s_price_action":
+                recent_bars = []
+                start = datetime(2026, 7, 20, 1, 0, tzinfo=timezone.utc)
+                for index in range(25):
+                    close = 3400.0 + ((index % 3) - 1) * 0.1
+                    high = 3410.0 if index == 18 else close + 0.5
+                    if index == 24:
+                        close, high = 3400.0, 3400.5
+                    recent_bars.append({
+                        "source_bar_time": (
+                            start + timedelta(seconds=5 * index)
+                        ).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                        "open": close, "high": high, "low": close - 0.5,
+                        "close": close, "confirmed": True,
+                    })
+                fields["recent_bars"] = recent_bars
             verified_source = deepcopy(request["source"])
             verified_source["target_id"] = "verified-target-" + verified_source["role"]
             read_results.append({
@@ -1183,7 +1205,7 @@ def test_invalid_mcp_image_does_not_poison_corrected_retry(tmp_path):
         "script_version": "1.1",
         "structured_evidence": good.structured_evidence,
         "image_evidence_ids": [item["evidence_id"] for item in good.images],
-        "account": "Jonesy_Wong", "capture_plan_version": "project_a.capture_plan/1.6",
+        "account": "Jonesy_Wong", "capture_plan_version": "project_a.capture_plan/1.7",
         "capture_plan_sha256": hashlib.sha256(canonical_json({
             "structured_reads": json.loads(pending["request_context_json"])["capture"]["accepted_request"]["structured_reads"],
             "screenshot_requests": json.loads(pending["request_context_json"])["capture"]["accepted_request"]["screenshot_requests"],

@@ -487,7 +487,7 @@ class Port9333RequestAdapter:
                 StructuredReadRequest(
                     "read_9333_xau_5s_price_action", renko, "SHORT_TERM_PRICE_ACTION",
                     (
-                        "open", "high", "low", "close", "price_path", "source_bar_time",
+                        "open", "high", "low", "close", "price_path", "recent_bars", "source_bar_time",
                         "confirmed",
                     ),
                     ("5s",), closed_bars_only=True,

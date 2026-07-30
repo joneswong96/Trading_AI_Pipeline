@@ -63,7 +63,7 @@ forbidden; the active capture-plan guard fails closed if they return.
 | Component | Current authority |
 |---|---|
 | Case path | `project_a/case_contract.py`, `project_a_analysis/store.py`, `project_a_analysis/case_schema.py`, `ingest/project_a/raw_producer_adapter.py`; `project_a_ingress` is an explicit authenticated live composition root, started only by separate Owner authorization |
-| Capture | `project_a_capture_service`, loopback `127.0.0.1:8765`, fixed plan `project_a.capture_plan/1.6` |
+| Capture | `project_a_capture_service`, loopback `127.0.0.1:8765`, fixed plan `project_a.capture_plan/1.7` |
 | Browser evidence | Chrome CDP `9333` remains read-only evidence; implemented/tested (not deployed) 9222 is exact-target supplemental structured evidence; `4999` is test/acceptance only |
 | Worker | `python -m project_a_analysis.worker --db <Project A DB>` |
 | Case database | `storage/project_a_case.db` only; current source defines managed Case schema V2 with an additive V1-to-V2 migration, but the production file has not been opened or migrated by this build |
@@ -116,7 +116,7 @@ unless directly exposed.
 
 The fresh combined preflight completed at `2026-07-30T07:30:06.250Z` with all
 five 9333 views and all eight 9222 structured reads complete, no browser
-mutation, capture plan `project_a.capture_plan/1.6`, registry
+mutation, capture plan `project_a.capture_plan/1.7`, registry
 `project_a.9222_registry/1.1`, and immutable manifest SHA-256
 `5a6ce527293aed4e8a7f258df97260c2ce059d46feabc5c570e327f63467e87d`.
 The manifest is stored under
@@ -126,3 +126,7 @@ gates and require fresh end-to-end evidence.
 
 The future dedicated-DB initialization procedure is plan-only in
 [`CASE_V1_DATABASE_INITIALIZATION_PLAN.md`](CASE_V1_DATABASE_INITIALIZATION_PLAN.md).
+
+## Hypothetical 1R outcome core
+
+An additive local-only hypothetical outcome core is implemented and focused-tested on isolated databases, but not deployed or Operating. Each material executable E1 can independently create an immutable-entry candidate from the confirmed RENKO E1 price/time and a 3-bars-on-each-side confirmed 5s pivot. READY uses a structure stop, exactly 1R target, and entry plus 24h expiry; absent structure is `WAIT_STRUCTURE`. Capture plan `project_a.capture_plan/1.7` carries 25 bounded chronological confirmed 5s OHLC bars. The core accepts strictly validated 5s evidence bars and fails closed for gaps and same-bar ambiguity. No browser collector, order, broker, MT5, vendor, Telegram, Notion, or network activity is implemented.

@@ -64,15 +64,16 @@ E1_READ_IDS = frozenset({
     "read_9222_dxy_1m",
 })
 E1_SCREENSHOT_IDS = frozenset({"screenshot_9333_xau_intraday", "screenshot_9333_renko"})
-# Frozen plan hashes are pinned per CAPTURE_PLAN_VERSION. The 1.4 migration
+# Frozen plan hashes are pinned per CAPTURE_PLAN_VERSION. The 1.7 migration
+# adds bounded chronological confirmed 5s OHLC bars to the E1 price-action read.
 # renamed the legacy SNR read to the explicit Liquidity Levels V2 read; the 1.5
 # migration replaced its failed plot-value extraction with event-authority facts
-# plus chart-presence confirmation, again changing only the LIQ_BASELINE plan.
-# E1_DELTA is unaffected (the read is baseline-only). Historical hashes:
+# plus chart-presence confirmation. The 1.7 bounded-bar migration changes the
+# E1_DELTA plan. Historical hashes:
 #   1.3 LIQ_BASELINE 57dbff7d…  1.4 LIQ_BASELINE 0dcced2e…  (inspection only)
 PLAN_SHA256S = {
-    "LIQ_BASELINE": "6c57ae16b28afb0d642f8244d4cfef4621749251572a89e080714c55d834398a",
-    "E1_DELTA": "4aaa85f42055bc268ab0b314bf74a877205638ed03e08449e6f614061ac4984e",
+    "LIQ_BASELINE": "3f80b90ae8e358604124ce54a02d5a111a881e491f73aa5d491779d256d2548a",
+    "E1_DELTA": "dcdc2f11714e866dc9a35e1d6567a0eb90bca7b76c6aaf46a5024453ce7432bb",
 }
 
 

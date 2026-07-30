@@ -137,7 +137,7 @@ def test_overlap_preserves_match_conflict_and_unavailable():
 
 
 def test_plan_16_hashes_and_bounded_delta():
-    assert CAPTURE_PLAN_VERSION == "project_a.capture_plan/1.6"
+    assert CAPTURE_PLAN_VERSION == "project_a.capture_plan/1.7"
     for stage in ("LIQ_BASELINE", "E1_DELTA"):
         assert PLAN_SHA256S[stage] and plan_for_stage(stage).version == CAPTURE_PLAN_VERSION
     ids = {x["request_id"] for x in plan_for_stage("E1_DELTA").structured_reads}

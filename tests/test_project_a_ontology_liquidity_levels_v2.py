@@ -89,9 +89,9 @@ def test_active_liq_baseline_plan_has_ll2_and_no_snr_regex_read(tmp_path):
 
 
 def test_capture_plan_version_and_hashes_migrated():
-    assert CAPTURE_PLAN_VERSION == "project_a.capture_plan/1.6"
+    assert CAPTURE_PLAN_VERSION == "project_a.capture_plan/1.7"
     validate_frozen_plans()  # raises if the frozen hashes do not match the migrated plan
-    assert PLAN_SHA256S["LIQ_BASELINE"] == "6c57ae16b28afb0d642f8244d4cfef4621749251572a89e080714c55d834398a"
+    assert PLAN_SHA256S["LIQ_BASELINE"] == "3f80b90ae8e358604124ce54a02d5a111a881e491f73aa5d491779d256d2548a"
 
 
 def test_active_surface_rejects_hpa_and_independent_snr():
@@ -106,5 +106,5 @@ def test_active_surface_rejects_hpa_and_independent_snr():
 def test_real_adapter_to_capture_boundary_valid_after_migration(tmp_path):
     args = build_capture_arguments(_baseline_job(tmp_path))
     request = CaptureToolRequest.model_validate(args)  # boundary still valid post-migration
-    assert request.required_capture_plan_version == "project_a.capture_plan/1.6"
+    assert request.required_capture_plan_version == "project_a.capture_plan/1.7"
     assert LL2_READ in {r["request_id"] for r in args_reads(tmp_path)}
