@@ -50,6 +50,8 @@ class CandidateVerticalSliceTests(unittest.TestCase):
     def test_evidence_incomplete_is_not_silently_watch(self):
         assessment = assess_baseline(identity_coherent=False, pixels_safe=False, mcp_complete=False,
                                      required_fields_complete=False, conflicts=False)
-        self.assertEqual(assessment["setup_recommendation"], "INSUFFICIENT EVIDENCE")
+        self.assertEqual(assessment["evidence_status"], "EVIDENCE_INVALID")
         self.assertEqual(assessment["entry_permission"], "NOT_PERMITTED")
+        self.assertEqual(assessment["e1_gate"], "NOT_APPLICABLE")
+        self.assertNotIn("E1_REQUIRED", assessment.values())
         self.assertEqual(len(DEFECT_TRACE), 20)

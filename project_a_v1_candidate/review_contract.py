@@ -30,26 +30,38 @@ DEFECT_TRACE = {
 
 def assess_baseline(*, identity_coherent: bool, pixels_safe: bool, mcp_complete: bool,
                     required_fields_complete: bool, conflicts: bool) -> dict[str, object]:
-    """Classify attention independently from the permanent E1 entry gate."""
-    failures = []
+    """Classify validity before any market or E1 state is considered."""
+    evidence_failures = []
     if not identity_coherent:
-        failures.append("LEVEL_PRICE_CAPTURE_PRICE_DISCONTINUITY")
-    if not pixels_safe:
-        failures.append("PIXEL_SAFETY_NOT_PROVEN")
-    if not mcp_complete:
-        failures.append("MCP_STRUCTURED_BRANCH_UNAVAILABLE")
-    if not required_fields_complete:
-        failures.append("REQUIRED_FIELD_LEVEL_EVIDENCE_INCOMPLETE")
+        evidence_failures.append("LEVEL_PRICE_CAPTURE_PRICE_DISCONTINUITY")
     if conflicts:
-        failures.append("SOURCE_CONFLICT_PRESENT")
-    recommendation = "INSUFFICIENT EVIDENCE" if failures else "WATCH — ENTRY NOT YET PERMITTED"
+        evidence_failures.append("SOURCE_CONFLICT_PRESENT")
+    if evidence_failures:
+        return {
+            "schema": "project_a.baseline_review/1.1", "evidence_status": "EVIDENCE_INVALID",
+            "capture_safety": "NOT_ASSESSED", "runtime_capability": "NOT_ASSESSED",
+            "market_analysis": "NOT_ISSUED", "setup_recommendation": "NOT_APPLICABLE",
+            "entry_permission": "NOT_PERMITTED", "e1_gate": "NOT_APPLICABLE",
+            "case_action": "TECHNICAL_REVIEW_ONLY", "evidence_reason_codes": evidence_failures,
+            "uncalibrated_probability_status": "NOT_EMITTED_NOT_CALIBRATED",
+        }
+    capability_gaps = []
+    if not pixels_safe:
+        capability_gaps.append("PIXEL_SAFETY_NOT_PROVEN")
+    if not mcp_complete:
+        capability_gaps.append("MCP_STRUCTURED_BRANCH_UNAVAILABLE")
+    if not required_fields_complete:
+        capability_gaps.append("REQUIRED_FIELD_LEVEL_EVIDENCE_INCOMPLETE")
+    recommendation = "INSUFFICIENT EVIDENCE" if capability_gaps else "WATCH — ENTRY NOT YET PERMITTED"
     return {
-        "schema": "project_a.baseline_review/1.0",
-        "evidence_completeness": "INCOMPLETE" if failures else "COMPLETE",
-        "analysis_confidence": "LOW" if failures else "REVIEW_REQUIRED",
+        "schema": "project_a.baseline_review/1.1", "evidence_status": "EVIDENCE_VALID",
+        "capture_safety": "NOT_PROVEN" if not pixels_safe else "SAFE",
+        "runtime_capability": "INCOMPLETE" if not mcp_complete else "AVAILABLE",
+        "market_analysis": "ISSUED", "evidence_completeness": "INCOMPLETE" if capability_gaps else "COMPLETE",
+        "analysis_confidence": "LOW" if capability_gaps else "REVIEW_REQUIRED",
         "setup_recommendation": recommendation,
         "entry_permission": "NOT_PERMITTED",
-        "entry_gate": "E1_REQUIRED",
+        "e1_gate": "E1_REQUIRED", "case_action": "BASELINE_REVIEW",
         "uncalibrated_probability_status": "NOT_EMITTED_NOT_CALIBRATED",
-        "reason_codes": failures,
+        "capability_reason_codes": capability_gaps,
     }

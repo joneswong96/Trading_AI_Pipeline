@@ -64,15 +64,15 @@ def render_r4_review() -> dict[str, Any]:
                            "quote_source_time": current["source_time"], "quote_after_event_seconds": (quote_at-event_at).total_seconds(),
                            "level_price": liq["level_price"], "quote_price": current["ask"],
                            "level_to_quote_gap": level_gap, "identity_coherent": identity_coherent},
-        "pixel_safety": {"credential_surface_proven": False, "manual_review": "No settings panel observed; alert-log panel is visible in xau_htf artifact. Do not use this capture format after credentials exist."},
+        "capture_safety": {"status": "NOT_PROVEN", "credential_surface_proven": False, "manual_review": "No settings panel observed; alert-log panel is visible in xau_htf artifact. Do not use this capture format after credentials exist."},
+        "runtime_capability": {"historical_r4": "9333 capture completed; 9222 was not part of the historical R4 contract", "current_v1_9222": "UNAVAILABLE", "reason": "SOURCE_PORT_NOT_AUTHORIZED"},
         "review": review,
         "defect_trace": {key: {"status": value[0], "source_evidence": value[1], "remedy": value[2]}
                          for key, value in DEFECT_TRACE.items()},
-        "market_analysis": {"market_story": "NOT ISSUED: event-level and capture-level price identity are discontinuous.",
+        "market_analysis": {"status": "NOT_ISSUED", "market_story": "NOT ISSUED: event-level and capture-level price identity are discontinuous.",
                             "expansion": "UNAVAILABLE_FOR_LIQ_REVIEW", "reaction": "UNAVAILABLE_FOR_LIQ_REVIEW",
-                            "reason_codes": review["reason_codes"],
-                            "e1_delta_required": ["coherent level/price identity", "fresh bound screenshots", "XAU MTF reads", "DXY state", "Renko E1"]},
-        "telegram_preview": f"SIMULATION | {CASE_ID}\nXAUUSD LIQ level {liq['level_price']} ({liq['side']}) at {liq['source_bar_time']}\nRecommendation: {review['setup_recommendation']}\nData quality: {review['evidence_completeness']} / {review['analysis_confidence']}\nReasons: {', '.join(review['reason_codes'])}\nWAITING FOR E1",
+                            "reason_codes": review["evidence_reason_codes"], "e1_delta_required": []},
+        "telegram_preview": f"SIMULATION | {CASE_ID}\nTechnical Evidence Invalid\nXAUUSD recorded LIQ level {liq['level_price']} ({liq['side']}) at {liq['source_bar_time']}\nCase action: {review['case_action']}\nReason: {', '.join(review['evidence_reason_codes'])}\nNo market analysis or E1 wait state issued.",
     }
 
 if __name__ == "__main__":
