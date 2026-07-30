@@ -1,4 +1,4 @@
-"""Execute one isolated CONTROLLED_CANARY vertical-slice run.
+r"""Execute one isolated CONTROLLED_CANARY vertical-slice run.
 
 Drives the real current-branch deep pipeline in a fully isolated sandbox:
 
@@ -13,7 +13,9 @@ database. Run with: python -m project_a_canary.run
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import sqlite3
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -22,6 +24,7 @@ import httpx
 
 from project_a.runtime import enforce_python_floor
 from project_a_analysis.console import CaseConsole
+from project_a_analysis.outcome_worker import OutcomeWorker
 from project_a_analysis.store import AnalysisStore
 from project_a_analysis.worker import AnalysisWorker, McpToolCapture
 from project_a_capture_service.schemas import TOOL_NAME
@@ -133,21 +136,60 @@ def run(*, git_head: str) -> dict:
             evidence["verdict"] = blocked
             evidence["e1_capture_failure"] = _latest_job_failure(store, "E1_DELTA")
             return evidence
+
+        # G: the same authenticated read-only service supplies one exact 5s
+        # snapshot to every open hypothetical candidate. No external output or
+        # model network is enabled in this controlled canary.
+        outcome_worker = OutcomeWorker(
+            store,
+            url=mcp_url,
+            token=token,
+            expected_server_pid=capture_child.pid,
+            enabled=True,
+        )
+        evidence["outcome_tick"] = _redact(asyncio.run(outcome_worker.tick()))
+        evidence["hypothetical_candidates"] = _redact(
+            store.outcomes.open_candidates()
+        )
+
         # replay identical E1
         evidence["e1_replay"] = _post(ingress_url, e1)
         evidence["e1_projection_after_replay"] = store.case_renko_projections(cases[0]["case_id"])
 
-        # G: restart worker against same canary DB
+        # H: restart worker against same canary DB
         restarted = AnalysisWorker(store=AnalysisStore(str(paths.canary_db)),
                                    capture=capture, provider=DeterministicCanaryReviewer(),
                                    worker_id="canary-worker-restarted")
         evidence["restart_tick"] = _redact(restarted.tick())
         evidence["audit_valid"] = store.audit()["chain_valid"]
 
-        # H: read-only Case Console
+        # I: read-only Case Console
         console = CaseConsole(store)
         evidence["console_health"] = _redact(console.health())
         evidence["console_cases"] = _redact(console.cases())
+        with sqlite3.connect(paths.canary_db) as conn:
+            evidence["durable_outputs"] = {
+                "outputs": conn.execute(
+                    "SELECT COUNT(*) FROM project_a_durable_outputs"
+                ).fetchone()[0],
+                "pending_destinations": conn.execute(
+                    "SELECT COUNT(*) FROM project_a_durable_output_destinations "
+                    "WHERE status='PENDING'"
+                ).fetchone()[0],
+            }
+            evidence["outcome_candidates"] = [
+                {
+                    "candidate_id": row[0],
+                    "status": row[1],
+                    "direction": row[2],
+                    "entry_time": row[3],
+                    "expiry_time": row[4],
+                }
+                for row in conn.execute(
+                    "SELECT candidate_id,status,direction,entry_time,expiry_time "
+                    "FROM project_a_hypothetical_candidates ORDER BY candidate_id"
+                )
+            ]
 
         evidence["reviewer_network_calls"] = reviewer.network_calls
         evidence["verdict"] = "VERTICAL_SLICE_PROVEN"

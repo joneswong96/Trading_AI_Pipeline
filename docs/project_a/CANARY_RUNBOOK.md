@@ -43,7 +43,10 @@ capture → structured evidence + screenshots + immutable manifest → determini
 review → materialised Story State with optional future 1m context explicitly absent
 → RENKO_E1
 delta → replay idempotency → worker restart. Never a duplicate Case, provider
-network call, output, order, or live-DB write.
+network call, external output, order, or live-DB write. The current canary also
+queues the durable Baseline/E1 Telegram and Notion payloads without dispatch,
+creates any eligible hypothetical 1R candidate, and polls one real authenticated
+read-only 5s outcome snapshot before restart.
 
 Never copy canary DB rows into a production/runtime database.
 
