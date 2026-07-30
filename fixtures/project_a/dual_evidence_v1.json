@@ -1,0 +1,7 @@
+{
+  "schema": "project_a.dual_evidence/1.0",
+  "case": {"case_id": "case_fixture_v1", "canonical_event_id": "fixture-liq-touch-1", "liq": {"source_bar_time": "2026-07-20T01:02:00Z", "market_price": "3400.50", "confirmed_5m_atr14": "4.00"}},
+  "capture": {"capture_id": "capture_fixture_v1", "started_at": "2026-07-20T01:02:05Z"},
+  "fixed_9333": {"case_id": "case_fixture_v1", "capture_id": "capture_fixture_v1", "field_status": "PRESENT", "source_port": 9333, "screenshots": ["five fixed views"], "fields": {"xau_5m_bid": "3400.48", "xau_5m_ask": "3400.52", "macd_5m": "-0.12"}},
+  "mcp_9222": {"case_id": "case_fixture_v1", "capture_id": "capture_fixture_v1", "field_status": "PRESENT", "source_port": 9222, "target": {"target_id": "fixture-dxy-target", "layout_id": "fixture-dxy-layout", "symbol": "DXY", "feed": "TVC", "timeframe": "1m", "chart_type": "standard_candles", "role": "dxy_1m"}, "fields": {"current": "101.20", "close": "101.10", "source_bar_time": "2026-07-20T01:02:00Z", "confirmed": true}}
+}
