@@ -1,14 +1,23 @@
 """Frozen public contracts for the single Project A capture tool."""
 from __future__ import annotations
 
+import math
 from typing import Any, Literal
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
 
 TOOL_NAME = "project_a_capture_snapshot"
+OUTCOME_TOOL_NAME = "project_a_outcome_snapshot"
 CAPTURE_PLAN_VERSION = "project_a.capture_plan/1.7"
 EXPECTED_ACCOUNT = "Jonesy_Wong"
 EXPECTED_SYMBOL = "ICMARKETS:XAUUSD"
@@ -155,3 +164,67 @@ class CaptureToolResult(StrictModel):
 
 CAPTURE_INPUT_SCHEMA = CaptureToolRequest.model_json_schema()
 CAPTURE_OUTPUT_SCHEMA = CaptureToolResult.model_json_schema()
+
+
+class OutcomeSnapshotRequest(StrictModel):
+    request_id: str = Field(pattern=r"^outcome_poll_[0-9a-f]{32}$")
+    expected_account: Literal["Jonesy_Wong"]
+    expected_symbol: Literal["ICMARKETS:XAUUSD"]
+
+
+class OutcomeBar(StrictModel):
+    source_bar_time: str
+    timeframe: Literal["5s"]
+    open: float = Field(gt=0)
+    high: float = Field(gt=0)
+    low: float = Field(gt=0)
+    close: float = Field(gt=0)
+    confirmed: Literal[True]
+
+    @field_validator("source_bar_time")
+    @classmethod
+    def valid_time(cls, value: str) -> str: return _rfc3339_utc(value, "source_bar_time")
+
+    @field_validator("open", "high", "low", "close")
+    @classmethod
+    def finite_price(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("outcome prices must be finite")
+        return value
+
+    @model_validator(mode="after")
+    def valid_ohlc(self):
+        if (
+            self.high < max(self.open, self.close)
+            or self.low > min(self.open, self.close)
+            or self.high < self.low
+        ):
+            raise ValueError("outcome OHLC is invalid")
+        return self
+
+
+class OutcomeSnapshotResult(StrictModel):
+    status: Literal["COMPLETED"]
+    request_id: str = Field(pattern=r"^outcome_poll_[0-9a-f]{32}$")
+    observed_at: str
+    cdp_endpoint: Literal["http://127.0.0.1:9333"]
+    target_id: str = Field(min_length=1)
+    layout_id: Literal["YclFo8Ax"]
+    symbol: Literal["XAUUSD"]
+    feed: Literal["ICMARKETS"]
+    timeframe: Literal["5s"]
+    chart_type: Literal["standard_candles"]
+    target_binding_verified: Literal[True]
+    script_id: Literal["tradingview_read_state"]
+    script_version: Literal["1.1"]
+    script_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    bars: list[OutcomeBar] = Field(min_length=25, max_length=25)
+    evidence_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @field_validator("observed_at")
+    @classmethod
+    def valid_observed(cls, value: str) -> str: return _rfc3339_utc(value, "observed_at")
+
+
+OUTCOME_INPUT_SCHEMA = OutcomeSnapshotRequest.model_json_schema()
+OUTCOME_OUTPUT_SCHEMA = OutcomeSnapshotResult.model_json_schema()

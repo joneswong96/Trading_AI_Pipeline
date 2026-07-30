@@ -39,14 +39,17 @@ from .schemas import (
     CAPTURE_PLAN_VERSION,
     CDP_ENDPOINT,
     TOOL_NAME,
+    OUTCOME_TOOL_NAME, OUTCOME_INPUT_SCHEMA, OUTCOME_OUTPUT_SCHEMA, OutcomeSnapshotRequest,
     CaptureToolRequest,
 )
+from .outcome_snapshot import snapshot as outcome_snapshot
 
 
 DEFAULT_PORT = 8765
 MAX_REQUEST_BODY = 65_536
 CAPTURE_RATE_LIMIT = 4
 CAPTURE_RATE_WINDOW_SECONDS = 60
+OUTCOME_RATE_LIMIT = 6
 
 
 @dataclass(frozen=True)
@@ -89,7 +92,8 @@ class ServiceConfig:
 
 
 class CaptureRateLimiter:
-    def __init__(self):
+    def __init__(self, limit: int = CAPTURE_RATE_LIMIT):
+        self.limit = limit
         self._calls: deque[float] = deque()
         self._lock = asyncio.Lock()
 
@@ -98,7 +102,7 @@ class CaptureRateLimiter:
         async with self._lock:
             while self._calls and self._calls[0] <= now - CAPTURE_RATE_WINDOW_SECONDS:
                 self._calls.popleft()
-            if len(self._calls) >= CAPTURE_RATE_LIMIT:
+            if len(self._calls) >= self.limit:
                 raise CaptureFailure("RATE_LIMITED", "capture rate limit exceeded")
             self._calls.append(now)
 
@@ -188,9 +192,10 @@ def create_app(config: ServiceConfig, *, backend: ReadOnlyBackend | None = None,
     )
     server = Server(
         "project-a-read-only-capture", version="1.0",
-        instructions="One fixed read-only Project A capture tool. No browser mutation capability.",
+        instructions="Two fixed read-only Project A tools. No browser mutation capability.",
     )
     limiter = CaptureRateLimiter()
+    outcome_limiter = CaptureRateLimiter(OUTCOME_RATE_LIMIT)
     capture_lock = asyncio.Semaphore(1)
 
     @server.list_tools()
@@ -207,13 +212,24 @@ def create_app(config: ServiceConfig, *, backend: ReadOnlyBackend | None = None,
             annotations=types.ToolAnnotations(
                 readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,
             ),
+        ), types.Tool(
+            name=OUTCOME_TOOL_NAME, title="Project A read-only outcome snapshot",
+            description="Read exactly 25 confirmed 5s OHLC bars from the approved Renko layout.",
+            inputSchema=OUTCOME_INPUT_SCHEMA, outputSchema=OUTCOME_OUTPUT_SCHEMA,
+            annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=False, openWorldHint=False),
         )]
 
     @server.call_tool(validate_input=True)
     async def call_tool(name: str, arguments: dict[str, Any] | None):
-        if name != TOOL_NAME:
+        if name not in {TOOL_NAME, OUTCOME_TOOL_NAME}:
             raise McpError(types.ErrorData(code=types.METHOD_NOT_FOUND, message="UNKNOWN_TOOL"))
         try:
+            if name == OUTCOME_TOOL_NAME:
+                request = OutcomeSnapshotRequest.model_validate(arguments or {})
+                # Outcome polling has an independent, deliberately higher bounded budget.
+                await outcome_limiter.acquire()
+                structured = await asyncio.to_thread(outcome_snapshot, request, backend=backend, clock=clock)
+                return [], structured
             request = CaptureToolRequest.model_validate(arguments or {})
             await limiter.acquire()
             package = await run_serialized_capture(engine, request, capture_lock)
@@ -249,7 +265,7 @@ def create_app(config: ServiceConfig, *, backend: ReadOnlyBackend | None = None,
         chain = audit.audit(limit=1)
         return JSONResponse({
             "ok": chain["chain_valid"], "service": "project-a-read-only-capture",
-             "bind": f"127.0.0.1:{config.port}", "mcp_path": "/mcp", "tool": TOOL_NAME,
+             "bind": f"127.0.0.1:{config.port}", "mcp_path": "/mcp", "tools": [TOOL_NAME, OUTCOME_TOOL_NAME],
              "capture_plan_version": CAPTURE_PLAN_VERSION, "cdp_endpoint": CDP_ENDPOINT,
              "audit_chain_valid": chain["chain_valid"], "loaded_revision": config.loaded_revision,
         })

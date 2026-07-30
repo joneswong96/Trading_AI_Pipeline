@@ -127,6 +127,32 @@ gates and require fresh end-to-end evidence.
 The future dedicated-DB initialization procedure is plan-only in
 [`CASE_V1_DATABASE_INITIALIZATION_PLAN.md`](CASE_V1_DATABASE_INITIALIZATION_PLAN.md).
 
-## Hypothetical 1R outcome core
+## Hypothetical 1R outcome service
 
-An additive local-only hypothetical outcome core is implemented and focused-tested on isolated databases, but not deployed or Operating. Each material executable E1 can independently create an immutable-entry candidate from the confirmed RENKO E1 price/time and a 3-bars-on-each-side confirmed 5s pivot. READY uses a structure stop, exactly 1R target, and entry plus 24h expiry; absent structure is `WAIT_STRUCTURE`. Capture plan `project_a.capture_plan/1.7` carries 25 bounded chronological confirmed 5s OHLC bars. The core accepts strictly validated 5s evidence bars and fails closed for gaps and same-bar ambiguity. No browser collector, order, broker, MT5, vendor, Telegram, Notion, or network activity is implemented.
+The durable 1R core and its read-only collector are implemented and focused
+tested on isolated databases (`160 passed` across outcome, capture, credential,
+and analysis-worker suites), but are not yet deployed or Operating.
+
+Each material executable E1 independently locks the confirmed Renko E1 5s
+close. A LONG uses the latest confirmed swing low below entry and a SHORT uses
+the latest confirmed swing high above entry, with three confirmed bars on each
+side. No legal structure produces `WAIT_STRUCTURE`; otherwise the target is
+exactly 1R and expiry is entry plus 24 hours. Confirmed 5s bars resolve first TP
+as `WIN`, first SL as `LOSE`, and a same-smallest-bar double touch as
+`AMBIGUOUS`. Bars after expiry cannot backfill an outcome.
+
+Capture plan `project_a.capture_plan/1.7` adds 25 bounded chronological
+confirmed 5s OHLC bars to E1 evidence. The authenticated loopback capture
+service exposes a second exact read-only tool, `project_a_outcome_snapshot`, for
+the approved 9333 `YclFo8Ax` Renko view. It performs only the repository-pinned
+`Runtime.evaluate`; it has no screenshot or browser-mutation method. One
+snapshot is SHA-verified and reused across all open candidates. Window overlap,
+snapshot identity, bar identity, coverage, state history, and poll attempts are
+durable; missing overlap records `GAP` and blocks unsupported
+WIN/LOSE/EXPIRED conclusions.
+
+The poller is disabled unless
+`PROJECT_A_OUTCOME_TRACKING_ENABLED=1`, pins the exact 8765 listener PID, and
+receives its token only through the Windows Credential Manager launcher.
+Candidate failures are isolated. It cannot call the model, Telegram, Notion,
+MT5, a broker, or any order path.

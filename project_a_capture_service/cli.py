@@ -18,7 +18,8 @@ from .audit import AuditStore
 from .capture import CaptureEngine
 from .cdp9222 import Exact9222Adapter
 from .local_identity import attest_capture_listener
-from .schemas import CAPTURE_INPUT_SCHEMA, CAPTURE_OUTPUT_SCHEMA, TOOL_NAME
+from .schemas import (CAPTURE_INPUT_SCHEMA, CAPTURE_OUTPUT_SCHEMA, TOOL_NAME,
+                      OUTCOME_INPUT_SCHEMA, OUTCOME_OUTPUT_SCHEMA, OUTCOME_TOOL_NAME)
 from .service import ServiceConfig, create_app
 
 
@@ -52,14 +53,14 @@ async def _mcp_ready(config: ServiceConfig) -> dict:
             async with ClientSession(streams[0], streams[1]) as session:
                 await session.initialize()
                 tools = await session.list_tools()
-    if len(tools.tools) != 1 or tools.tools[0].name != TOOL_NAME:
-        raise RuntimeError("MCP tool inventory is not exactly the frozen capture tool")
-    tool = tools.tools[0]
-    if tool.inputSchema != CAPTURE_INPUT_SCHEMA or tool.outputSchema != CAPTURE_OUTPUT_SCHEMA:
+    expected = {TOOL_NAME: (CAPTURE_INPUT_SCHEMA, CAPTURE_OUTPUT_SCHEMA), OUTCOME_TOOL_NAME: (OUTCOME_INPUT_SCHEMA, OUTCOME_OUTPUT_SCHEMA)}
+    if {tool.name for tool in tools.tools} != set(expected):
+        raise RuntimeError("MCP tool inventory is not exactly the two frozen read-only tools")
+    if any((tool.inputSchema, tool.outputSchema) != expected[tool.name] for tool in tools.tools):
         raise RuntimeError("MCP tool schema drift")
-    return {"ok": True, "url": config.mcp_url, "tool": TOOL_NAME,
+    return {"ok": True, "url": config.mcp_url, "tools": sorted(expected),
             "listener_pid": identity["pid"],
-            "tool_count": 1, "schema_exact": True, "capture_invoked": False}
+            "tool_count": 2, "schema_exact": True, "capture_invoked": False}
 
 
 def _attest_configured_service(config: ServiceConfig) -> dict[str, object]:

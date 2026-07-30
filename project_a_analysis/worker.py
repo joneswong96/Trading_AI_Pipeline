@@ -32,6 +32,7 @@ from project_a_capture_service.cdp import SCRIPT_ID, SCRIPT_SHA256, SCRIPT_VERSI
 from project_a_capture_service.cdp import CaptureFailure
 from project_a_capture_service.schemas import (
     CAPTURE_INPUT_SCHEMA, CAPTURE_OUTPUT_SCHEMA, CAPTURE_PLAN_VERSION, CDP_ENDPOINT, TOOL_NAME,
+    OUTCOME_INPUT_SCHEMA, OUTCOME_OUTPUT_SCHEMA, OUTCOME_TOOL_NAME,
 )
 from project_a_capture_service.local_identity import attest_capture_listener
 
@@ -287,11 +288,10 @@ class McpToolCapture:
                 async with ClientSession(read_stream, write_stream) as session:
                     await session.initialize()
                     tools = await session.list_tools()
-                    if (
-                        len(tools.tools) != 1 or tools.tools[0].name != self.tool_name
-                        or tools.tools[0].inputSchema != CAPTURE_INPUT_SCHEMA
-                        or tools.tools[0].outputSchema != CAPTURE_OUTPUT_SCHEMA
-                    ):
+                    inventory = {tool.name: (tool.inputSchema, tool.outputSchema) for tool in tools.tools}
+                    expected = {TOOL_NAME: (CAPTURE_INPUT_SCHEMA, CAPTURE_OUTPUT_SCHEMA),
+                                OUTCOME_TOOL_NAME: (OUTCOME_INPUT_SCHEMA, OUTCOME_OUTPUT_SCHEMA)}
+                    if inventory != expected:
                         raise ValueError("MCP tool inventory differs from the fixed capture boundary")
                     return await session.call_tool(self.tool_name, arguments=arguments)
 

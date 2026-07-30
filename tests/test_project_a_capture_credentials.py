@@ -90,6 +90,30 @@ def test_launcher_injects_only_child_environment_and_never_command_token(monkeyp
     assert seen["kwargs"]["stdout"] is __import__("subprocess").DEVNULL
 
 
+def test_outcome_launcher_is_vault_only_read_only_and_pid_bound():
+    vault = MemoryVault({credentials.CREDENTIAL_TARGET: TOKEN})
+    seen = {}
+
+    def popen(argv, **kwargs):
+        seen["argv"] = argv
+        seen["env"] = kwargs["env"]
+        return FakeProcess()
+
+    assert launcher.launch_outcome_worker(
+        backend=vault,
+        capture_pid=87654,
+        parent_environment={"KEEP": "value"},
+        popen=popen,
+    ) == 4242
+    assert TOKEN not in " ".join(seen["argv"])
+    assert seen["env"]["PROJECT_A_CAPTURE_TOKEN"] == TOKEN
+    assert seen["env"]["PROJECT_A_CAPTURE_SERVER_PID"] == "87654"
+    assert seen["env"]["PROJECT_A_OUTCOME_TRACKING_ENABLED"] == "1"
+    assert seen["env"]["PROJECT_A_OUTCOME_MCP_URL"] == "http://127.0.0.1:8765/mcp"
+    assert "project_a_analysis.outcome_worker" in seen["argv"]
+    assert "--poll-seconds" in seen["argv"] and "60" in seen["argv"]
+
+
 def test_launcher_errors_and_output_do_not_echo_secret(capsys):
     vault = MemoryVault({credentials.CREDENTIAL_TARGET: TOKEN})
 

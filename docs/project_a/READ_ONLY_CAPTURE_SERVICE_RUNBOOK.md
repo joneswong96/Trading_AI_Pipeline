@@ -6,8 +6,10 @@
 > current Case worker/Console/CLI paths.
 
 The service binds only `127.0.0.1`, connects only to the already-running production
-Chrome endpoint `http://127.0.0.1:9333`, and exposes exactly one MCP tool:
-`project_a_capture_snapshot`. It never launches, navigates, focuses, clicks, types,
+Chrome endpoint `http://127.0.0.1:9333`, and exposes exactly two MCP tools:
+`project_a_capture_snapshot` for Baseline/E1 evidence and
+`project_a_outcome_snapshot` for bounded confirmed 5s outcome bars. It never
+launches, navigates, focuses, clicks, types,
 changes chart state, opens Pine/alerts, or accepts caller-supplied browser operations.
 
 ## Set safe local configuration
@@ -124,6 +126,20 @@ uv run --python 3.11 --with-requirements requirements.txt python -m project_a_an
 The latest worker row must show `provider_enabled: 0`. Do not configure a model,
 billing approval, or `OPENAI_API_KEY` during capture-service activation.
 
+## Start the outcome worker
+
+The outcome worker shares the vault-only capture token, pins the same exact 8765
+listener PID, and stays disabled unless launched through this explicit command:
+
+```powershell
+py -3.11 -m project_a_capture_service.secure_launcher launch-outcome-worker --capture-pid $env:PROJECT_A_CAPTURE_SERVER_PID
+```
+
+It polls at 60 seconds, makes one fixed read-only snapshot per cycle regardless
+of the number of open candidates, and writes only durable hypothetical outcome
+evidence to `project_a_case.db`. It does not call AI, Telegram, Notion, MT5,
+broker, or orders.
+
 Capture integrity failures use durable exponential backoff and are quarantined
 as `TECHNICAL_FAILURE` after five failed attempts, preventing one bad capture
 from creating a tight loop or permanently starving later pending work.
@@ -131,7 +147,8 @@ from creating a tight loop or permanently starving later pending work.
 ## Fixed security boundary
 
 - HTTP body maximum: 65,536 bytes.
-- One capture at a time; four capture calls per minute maximum.
+- One analysis capture at a time; four analysis-capture calls per minute maximum.
+- Outcome snapshots have an independent six-calls-per-minute maximum.
 - Baseline: exactly five PNGs, 20 MiB total maximum.
 - E1 delta: exactly two PNGs, 8 MiB total maximum.
 - Fixed CDP operations: `Runtime.evaluate` with one repository-hashed read-only

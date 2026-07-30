@@ -42,6 +42,13 @@ CREATE TABLE IF NOT EXISTS project_a_hypothetical_snapshots (
  provenance TEXT NOT NULL, evidence_sha256 TEXT NOT NULL, coverage_status TEXT NOT NULL CHECK(coverage_status IN ('COMPLETE','GAP')),
  created_at TEXT NOT NULL, UNIQUE(candidate_id,observed_at)
 );
+CREATE TABLE IF NOT EXISTS project_a_hypothetical_poll_attempts (
+ attempt_id TEXT PRIMARY KEY, candidate_id TEXT NOT NULL REFERENCES project_a_hypothetical_candidates(candidate_id),
+ attempted_at TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('SUCCEEDED','FAILED')),
+ failure_code TEXT, evidence_sha256 TEXT,
+ CHECK((status='SUCCEEDED' AND failure_code IS NULL AND evidence_sha256 IS NOT NULL) OR
+       (status='FAILED' AND failure_code IS NOT NULL AND evidence_sha256 IS NULL))
+);
 CREATE TRIGGER IF NOT EXISTS project_a_hypothetical_bars_no_update
  BEFORE UPDATE ON project_a_hypothetical_bars
  BEGIN SELECT RAISE(ABORT, 'project_a_hypothetical_bars is immutable'); END;
@@ -66,6 +73,12 @@ CREATE TRIGGER IF NOT EXISTS project_a_hypothetical_candidate_state_no_update
 CREATE TRIGGER IF NOT EXISTS project_a_hypothetical_candidate_state_no_delete
  BEFORE DELETE ON project_a_hypothetical_candidate_state_history
  BEGIN SELECT RAISE(ABORT, 'project_a_hypothetical_candidate_state_history is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS project_a_hypothetical_poll_attempts_no_update
+ BEFORE UPDATE ON project_a_hypothetical_poll_attempts
+ BEGIN SELECT RAISE(ABORT, 'project_a_hypothetical_poll_attempts is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS project_a_hypothetical_poll_attempts_no_delete
+ BEFORE DELETE ON project_a_hypothetical_poll_attempts
+ BEGIN SELECT RAISE(ABORT, 'project_a_hypothetical_poll_attempts is append-only'); END;
 """
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -375,6 +388,30 @@ class OutcomeStore:
         finally:
             conn.close()
 
+    def record_poll_failure(
+        self, candidate_id: str, *, attempted_at: datetime, failure_code: str
+    ) -> None:
+        if not isinstance(failure_code, str) or not re.fullmatch(
+            r"[A-Z][A-Z0-9_]{2,96}", failure_code
+        ):
+            failure_code = "OUTCOME_POLL_FAILED"
+        at = _z(attempted_at)
+        attempt_id = _id(
+            "outcome_attempt_", f"{candidate_id}|{at}|FAILED|{failure_code}"
+        )
+        with self.database.transaction(immediate=True) as conn:
+            if conn.execute(
+                "SELECT 1 FROM project_a_hypothetical_candidates WHERE candidate_id=?",
+                (candidate_id,),
+            ).fetchone() is None:
+                raise KeyError(candidate_id)
+            conn.execute(
+                "INSERT OR IGNORE INTO project_a_hypothetical_poll_attempts"
+                "(attempt_id,candidate_id,attempted_at,status,failure_code,evidence_sha256) "
+                "VALUES (?,?,?,'FAILED',?,NULL)",
+                (attempt_id, candidate_id, at, failure_code),
+            )
+
     def ingest_snapshot(
         self,
         candidate_id: str,
@@ -508,6 +545,20 @@ class OutcomeStore:
                         }
                     ),
                     now,
+                ),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO project_a_hypothetical_poll_attempts"
+                "(attempt_id,candidate_id,attempted_at,status,failure_code,evidence_sha256) "
+                "VALUES (?,?,?,'SUCCEEDED',NULL,?)",
+                (
+                    _id(
+                        "outcome_attempt_",
+                        f"{candidate_id}|{now}|SUCCEEDED|{evidence_sha256}",
+                    ),
+                    candidate_id,
+                    now,
+                    evidence_sha256,
                 ),
             )
             return self._evaluate(conn, candidate_id, now)

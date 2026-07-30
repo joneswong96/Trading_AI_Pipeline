@@ -263,7 +263,7 @@ def test_mcp_inventory_unknown_tool_and_unknown_field_are_rejected(live_service)
                 async with ClientSession(streams[0], streams[1]) as session:
                     await session.initialize()
                     tools = await session.list_tools()
-                    assert [tool.name for tool in tools.tools] == ["project_a_capture_snapshot"]
+                    assert [tool.name for tool in tools.tools] == ["project_a_capture_snapshot", "project_a_outcome_snapshot"]
                     unknown = await session.call_tool("generic_browser", arguments={})
                     assert unknown.isError is True
                     arguments = request().model_dump(mode="json")
