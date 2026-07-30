@@ -211,7 +211,7 @@ class CaseConsole:
                 "liq_source_bar_time": initial["source_bar_time"] if initial else None,
                 "touch_count": touch, "case_version": case["case_version"],
                 "e1_count": e1_count,
-                "status": case["status"],
+                "status": case["effective_status"],
                 "latest_grade": ((state or {}).get("latest_grade", {}).get("grade") if state
                                   else None) or (baseline or {}).get("grade"),
                 "latest_entry_decision": ((state or {}).get("latest_grade", {}).get("entry_decision") if state
@@ -231,6 +231,12 @@ class CaseConsole:
         capability = self.store.capability_status()
         return {
             "case": case,
+            "supersession": {
+                "effective_status": case["effective_status"],
+                "successor_case_id": case["superseded_by_case_id"],
+                "superseded_at": case["superseded_at"],
+                "note": "SUPERSEDED stops future E1 projection; it is not a Jones closure.",
+            },
             "immutable_baseline": self.store.immutable_baseline(case_id),
             "baseline_reconstruction": self._baseline_reconstruction(case_id),
             "liq_retouch_history": self.store.case_event_history(case_id),

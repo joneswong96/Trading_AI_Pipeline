@@ -5,7 +5,7 @@ from pathlib import Path
 from project_a_v1_candidate.analysis import e1_increment, full_baseline, telegram_estimate
 from project_a_v1_candidate.dual_evidence import overlapping_field_report, validate_bundle
 from project_a_v1_candidate.simulation import render_simulation
-from project_a_v1_candidate.review_contract import DEFECT_TRACE, assess_baseline
+from project_a_v1_candidate.review_contract import DEFECT_TRACE, SETUP_RECOMMENDATIONS, assess_baseline
 
 def bundle():
     return json.loads((Path(__file__).parents[1] / "fixtures/project_a/dual_evidence_v1.json").read_text())
@@ -19,7 +19,16 @@ class CandidateVerticalSliceTests(unittest.TestCase):
         self.assertEqual(delta["elapsed_seconds"], "15.0")
         self.assertEqual(delta["price_delta"], "-0.10")
         self.assertEqual(delta["speed_per_second"], str(Decimal("-0.10") / Decimal("15.0")))
-        self.assertIn("Buy Win%: 68%", telegram_estimate(confidence=Decimal("0.68"), decision="WAIT", supporting="fresh evidence", opposing="E1 only"))
+        self.assertIn(
+            "LONG WIN%: 68%",
+            telegram_estimate(
+                confidence=Decimal("0.68"),
+                decision="WAIT",
+                supporting="fresh evidence",
+                opposing="E1 only",
+                direction="LONG",
+            ),
+        )
 
     def test_wrong_target_or_secret_fails_closed(self):
         invalid = bundle()
@@ -54,4 +63,5 @@ class CandidateVerticalSliceTests(unittest.TestCase):
         self.assertEqual(assessment["entry_permission"], "NOT_PERMITTED")
         self.assertEqual(assessment["e1_gate"], "NOT_APPLICABLE")
         self.assertNotIn("E1_REQUIRED", assessment.values())
+        self.assertNotIn("IGNORE", SETUP_RECOMMENDATIONS)
         self.assertEqual(len(DEFECT_TRACE), 20)

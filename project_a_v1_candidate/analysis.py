@@ -26,9 +26,12 @@ def e1_increment(previous: Mapping[str, object], e1: Mapping[str, object], updat
             "magnitude_atr": str(delta / atr), "updated_evidence": updated_bundle,
             "what_changed": ["RENKO_E1 observed after LIQ"], "entry_gate": "E1_REVIEWED"}
 
-def telegram_estimate(*, confidence: Decimal, decision: str, supporting: str, opposing: str) -> str:
+def telegram_estimate(*, confidence: Decimal, decision: str, supporting: str, opposing: str,
+                      direction: str) -> str:
     if not Decimal("0") <= confidence <= Decimal("1"):
         raise ValueError("confidence must be between zero and one")
     win = int((confidence * 100).quantize(Decimal("1")))
-    return (f"AI estimate only — not a calibrated win rate\nBuy Win%: {win}% | Lose%: {100 - win}%\n"
+    if direction not in {"LONG", "SHORT"}:
+        raise ValueError("direction must be LONG or SHORT")
+    return (f"AI estimate only — not a calibrated win rate\n{direction} WIN%: {win}% | Lose%: {100 - win}%\n"
             f"Decision: {decision}\nSupport: {supporting}\nRisk: {opposing}")

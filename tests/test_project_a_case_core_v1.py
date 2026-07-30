@@ -10,7 +10,8 @@ import pytest
 
 from ingest.project_a.config import ProjectAConfig
 from ingest.project_a.raw_producer_adapter import ProjectARawProducerAdapter
-from project_a_analysis.case_schema import ensure_case_schema
+from project_a_analysis.case_schema import CASE_SCHEMA_HISTORY, ensure_case_schema
+from project_a_analysis.console import CaseConsole
 from project_a_analysis.store import AnalysisStore, enqueue_analysis_trigger
 
 
@@ -116,7 +117,7 @@ def test_non_monotonic_and_conflicting_retouches_fail_closed(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM project_a_producer_receipts WHERE status='CONFLICT'").fetchone()[0] == 2
 
 
-def test_different_levels_are_concurrent_and_old_retouch_keeps_the_same_case_until_jones_closes(tmp_path):
+def test_different_levels_are_concurrent_and_old_retouch_supersedes_after_fixed_window(tmp_path):
     path, now, adapter, store = _system(tmp_path)
     first = _liq()
     other = deepcopy(first)
@@ -133,13 +134,72 @@ def test_different_levels_are_concurrent_and_old_retouch_keeps_the_same_case_unt
     next_generation = _retouch(first, touch=2, source="2026-07-20T02:03:00Z")
     assert adapter.receive(_raw(next_generation)).accepted
     levels = store.cases_by_level(first_case["level_id"], first_case["level_version"])
-    assert [case["generation"] for case in levels] == [1]
+    assert [case["generation"] for case in levels] == [1, 2]
+    assert levels[0]["effective_status"] == "SUPERSEDED"
+    assert levels[0]["superseded_by_case_id"] == levels[1]["case_id"]
     assert levels[0]["case_version"] == 2
+    assert levels[1]["case_version"] == 1
     assert len(store.active_cases(at=now[0])) == 2
     store.close_story(first_case["story_id"], decision="SKIPPED", at=now[0])
     later = _retouch(first, touch=3, source="2026-07-20T02:04:00Z")
     assert adapter.receive(_raw(later)).accepted
     assert [case["generation"] for case in store.cases_by_level(first_case["level_id"], first_case["level_version"])] == [1, 2]
+
+
+def test_fixed_window_supersession_excludes_only_old_generation_from_new_e1(tmp_path):
+    path, now, adapter, store = _system(tmp_path)
+    first = _liq()
+    other = deepcopy(first)
+    other.update(event_id="fixture-liq-v2-other", source_bar_time="2026-07-20T01:03:00Z")
+    other["source_creation_identity"] = {**other["source_creation_identity"], "source_sequence": 22}
+    other["created_at_source"] = "2026-07-20T00:31:00Z"
+    assert adapter.receive(_raw(first)).accepted
+    old = store.active_cases(at=now[0])[0]
+    now[0] = datetime(2026, 7, 20, 1, 3, 5, tzinfo=timezone.utc)
+    assert adapter.receive(_raw(other)).accepted
+    other_case_id = next(row["case_id"] for row in store.active_cases(at=now[0]) if row["case_id"] != old["case_id"])
+    # An existing projection stays immutable when the old Case is superseded.
+    assert adapter.receive(_raw(_renko(event_id="fixture-renko-before-v2", source="2026-07-20T01:04:00Z"))).accepted
+    before = store.case_renko_projections(old["case_id"])
+    # Retouches inside the window do not reset the clock. Nine minutes after
+    # the initial touch is still generation 1; the exact 600-second boundary is too.
+    now[0] = datetime(2026, 7, 20, 1, 11, tzinfo=timezone.utc)
+    assert adapter.receive(_raw(_retouch(first, touch=2, source="2026-07-20T01:11:00Z"))).accepted
+    assert [row["generation"] for row in store.cases_by_level(old["level_id"], old["level_version"])] == [1]
+    now[0] = datetime(2026, 7, 20, 1, 12, tzinfo=timezone.utc)
+    assert adapter.receive(_raw(_retouch(first, touch=3, source="2026-07-20T01:12:00Z"))).accepted
+    assert store.case_by_id(old["case_id"])["effective_status"] == "BASELINE_PENDING"
+    now[0] = datetime(2026, 7, 20, 1, 12, 1, tzinfo=timezone.utc)
+    assert adapter.receive(_raw(_retouch(first, touch=4, source="2026-07-20T01:12:01Z"))).accepted
+    generations = store.cases_by_level(old["level_id"], old["level_version"])
+    assert [row["generation"] for row in generations] == [1, 2]
+    successor = generations[1]
+    assert generations[0]["effective_status"] == "SUPERSEDED"
+    assert generations[0]["superseded_by_case_id"] == successor["case_id"]
+    with sqlite3.connect(path) as conn:
+        ledger = conn.execute(
+            "SELECT prior_case_id,successor_case_id,window_seconds "
+            "FROM project_a_case_supersessions"
+        ).fetchall()
+    assert ledger == [(old["case_id"], successor["case_id"], 600)]
+    console = CaseConsole(store, now=now[0])
+    visible = {row["case_id"] for row in console.cases()}
+    assert old["case_id"] not in visible
+    assert {successor["case_id"], other_case_id} <= visible
+    detail = console.case(old["case_id"])
+    assert detail["supersession"]["effective_status"] == "SUPERSEDED"
+    assert detail["supersession"]["successor_case_id"] == successor["case_id"]
+    assert detail["jones_closure"]["closed_by_jones"] is False
+    assert store.case_renko_projections(old["case_id"]) == before
+    assert adapter.receive(_raw(_renko(event_id="fixture-renko-after-v2", source="2026-07-20T01:12:02Z"))).accepted
+    assert len(store.case_renko_projections(old["case_id"])) == 1
+    assert len(store.case_renko_projections(successor["case_id"])) == 1
+    # The independent level continues to receive E1 and the superseded Story
+    # can still be closed only by Jones.
+    assert len(store.case_renko_projections(other_case_id)) == 2
+    store.close_story(old["story_id"], decision="ENTERED", at=now[0])
+    closed = store.case_by_id(old["case_id"])
+    assert closed["status"] == closed["effective_status"] == "CLOSED"
 
 
 def test_case_schema_migration_is_repeatable_rolls_back_and_rejects_unmanaged_legacy(tmp_path):
@@ -160,6 +220,40 @@ def test_case_schema_migration_is_repeatable_rolls_back_and_rejects_unmanaged_le
         with pytest.raises(RuntimeError, match="unmanaged legacy Case tables"):
             ensure_case_schema(conn, "2026-07-20T01:02:05.000Z")
         assert conn.execute("SELECT COUNT(*) FROM project_a_cases").fetchone()[0] == 1
+
+
+def test_v1_to_v2_supersession_migration_preserves_data_and_rolls_back_injected_failure(tmp_path):
+    path, now, adapter, store = _system(tmp_path)
+    assert adapter.receive(_raw(_liq())).accepted
+    case_id = store.active_cases(at=now[0])[0]["case_id"]
+
+    def downgrade_to_v1(connection):
+        connection.execute("DROP TRIGGER project_a_case_supersessions_no_update")
+        connection.execute("DROP TRIGGER project_a_case_supersessions_no_delete")
+        connection.execute("DROP INDEX project_a_case_supersessions_successor_idx")
+        connection.execute("DROP INDEX project_a_case_supersessions_trigger_idx")
+        connection.execute("DROP TABLE project_a_case_supersessions")
+        connection.execute("DELETE FROM project_a_case_schema_meta WHERE version=2")
+
+    with sqlite3.connect(path) as conn:
+        downgrade_to_v1(conn)
+        assert conn.execute("SELECT case_id FROM project_a_cases").fetchone()[0] == case_id
+        ensure_case_schema(conn, "2026-07-20T01:02:05.000Z")
+        ensure_case_schema(conn, "2026-07-20T01:02:05.000Z")  # restart/idempotence
+        assert conn.execute("SELECT case_id FROM project_a_cases").fetchone()[0] == case_id
+        assert conn.execute("SELECT version,checksum FROM project_a_case_schema_meta ORDER BY version").fetchall() == list(CASE_SCHEMA_HISTORY)
+        conn.execute("DROP TRIGGER project_a_case_supersessions_no_update")
+        with pytest.raises(RuntimeError, match="partial Case schema"):
+            ensure_case_schema(conn, "2026-07-20T01:02:05.000Z")
+
+    failed = tmp_path / "v2-failure.db"
+    failure_store = AnalysisStore(failed)
+    with sqlite3.connect(failed) as conn:
+        downgrade_to_v1(conn)
+        with pytest.raises(sqlite3.OperationalError):
+            ensure_case_schema(conn, "2026-07-20T01:02:05.000Z", sql="CREATE TABLE broken(")
+        assert conn.execute("SELECT version FROM project_a_case_schema_meta").fetchall() == [(1,)]
+        assert conn.execute("SELECT name FROM sqlite_master WHERE name='project_a_case_supersessions'").fetchone() is None
 
 
 def test_renko_never_creates_case_or_side_effect(tmp_path):

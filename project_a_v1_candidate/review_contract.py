@@ -2,7 +2,7 @@
 from __future__ import annotations
 from collections.abc import Mapping
 
-SETUP_RECOMMENDATIONS = frozenset(("IGNORE", "WATCH — ENTRY NOT YET PERMITTED", "INSUFFICIENT EVIDENCE"))
+SETUP_RECOMMENDATIONS = frozenset(("WATCH — ENTRY NOT YET PERMITTED", "INSUFFICIENT EVIDENCE"))
 
 DEFECT_TRACE = {
     "D01": ("CONFIRMED", "old candidate hard-coded WATCH", "evidence-driven separate setup recommendation"),

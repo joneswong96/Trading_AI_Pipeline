@@ -39,10 +39,16 @@ the analysis/store boundary. EXP, MACD, DXY, HTF, Renko, and direct internal
 calls cannot bypass it.
 
 Exact or semantic duplicate LIQ evidence creates neither a Case nor a review. A
-genuine retouch advances both `touch_count` and source time. It appends to the
-active Case with the same `level_id` and `level_version`, never rewrites that
-Case's first baseline, and may create a new generation only after the prior Case
-is terminal. A distinct level/version may be concurrent.
+genuine retouch advances both `touch_count` and source time. V2 persistence is
+an additive integration: for the same `level_id` and `level_version`, the fixed
+600-second window begins at that generation's immutable `INITIAL_LIQ` source
+time. A retouch at or before 600 seconds appends to that Case and never moves
+the clock. A touch after 600 seconds creates a new generation, immutable
+baseline, and baseline job in the same transaction; the old still-open Case is
+linked by an append-only supersession ledger and records `SUPERSEDED` history.
+It remains available for Jones to close, but is ineligible for future E1
+projection. A Jones-closed prior Case starts a later generation without a
+supersession link. A distinct level/version may be concurrent.
 
 ## Baseline, lifetime, and concurrency
 
@@ -57,7 +63,8 @@ but never impersonate a Jones close decision.
 
 No global latest active Story owns Renko. A validated Renko observation is
 persisted once where practical and independently projected to every eligible
-active `XAUUSD`/`ICMARKETS` Case; LIQ side is never inferred as trade direction.
+`XAUUSD`/`ICMARKETS` Case; superseded Cases are excluded while their existing
+projections remain immutable. LIQ side is never inferred as trade direction.
 
 ## Renko transport gate
 
@@ -82,7 +89,9 @@ fabricates historical Renko state to repair ordering.
 Required states are `BASELINE_PENDING`, `ACTIVE`, internal
 `CONTINUE_WATCHING`/`NO_CHANGE`, `THESIS_READY`, `REJECTED`, `EXPIRED`,
 `INVALIDATED`, `TECHNICAL_FAILURE`, `WAITING_JONES`, `ENTERED`, `SKIPPED`, and
-`CLOSED`. Technical/capture/provider/schema failures are never trading
+`CLOSED`, plus the effective lifecycle display state `SUPERSEDED`.
+`SUPERSEDED` is not terminal and never impersonates a Jones decision.
+Technical/capture/provider/schema failures are never trading
 `REJECTED`. `THESIS_READY → WAITING_JONES → ENTERED|SKIPPED → CLOSED` requires
 Jones. Only `ENTERED` and `SKIPPED` close a Story/Case; every transition is
 append-only and auditable.

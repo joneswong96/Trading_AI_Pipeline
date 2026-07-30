@@ -16,6 +16,7 @@ from contracts import PROJECT_A_GRADE_SCHEMA_V1, canonical_json, validate_contra
 from ingest.project_a.database import ProjectADatabase
 from project_a.case_database import require_case_database
 from project_a.case_contract import CASE_TERMINAL_STATES, RENKO_MATERIAL_EVENTS, case_creation_rejection
+from project_a.v1_policy import CASE_GROUPING_WINDOW
 from project_a.product_contract import (
     TRAJECTORY_FIELDS, trajectory_template, validate_analysis_result, with_result_availability,
 )
@@ -271,6 +272,14 @@ def _case_state(conn: sqlite3.Connection, *, case_id: str, version: int, status:
     )
 
 
+def _parse_utc_timestamp(value: str) -> datetime:
+    """Parse canonical timestamp facts only as aware UTC instants."""
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("canonical source_bar_time must be timezone-aware")
+    return parsed.astimezone(timezone.utc)
+
+
 def enqueue_analysis_trigger(
     conn: sqlite3.Connection,
     *,
@@ -316,6 +325,7 @@ def enqueue_analysis_trigger(
         "SELECT * FROM project_a_cases WHERE level_id=? AND level_version=? "
         "ORDER BY generation DESC LIMIT 1", (level_id, level_version),
     ).fetchone()
+    supersede_prior = None
     if prior is not None:
         prior_event = conn.execute(
             "SELECT * FROM project_a_case_event_history WHERE case_id=? "
@@ -333,7 +343,20 @@ def enqueue_analysis_trigger(
                                   "source_bar_time": source_time})
             return {"queued": False, "duplicate": same_facts, "reason": code,
                     "case_id": prior["case_id"]}
-        if active:
+        initial = conn.execute(
+            "SELECT source_bar_time FROM project_a_case_event_history WHERE case_id=? AND event_kind='INITIAL_LIQ'",
+            (prior["case_id"],),
+        ).fetchone()
+        if initial is None:
+            raise RuntimeError("Case generation lacks INITIAL_LIQ history")
+        initial_at = _parse_utc_timestamp(initial["source_bar_time"])
+        source_at = _parse_utc_timestamp(source_time)
+        if source_at < initial_at:
+            _case_audit(conn, case_id=prior["case_id"], at=at, action="NON_MONOTONIC_LIQ_RETOUCH",
+                        document={"canonical_event_id": event_id, "source_bar_time": source_time})
+            return {"queued": False, "duplicate": False, "reason": "NON_MONOTONIC_LIQ_RETOUCH",
+                    "case_id": prior["case_id"]}
+        if active and source_at - initial_at <= CASE_GROUPING_WINDOW:
             next_version = int(prior["case_version"]) + 1
             conn.execute("UPDATE project_a_cases SET case_version=? WHERE case_id=?",
                          (next_version, prior["case_id"]))
@@ -353,6 +376,10 @@ def enqueue_analysis_trigger(
             return {"queued": False, "retouched": True, "reason": "LIQ_RETOUCH_APPLIED",
                     "case_id": prior["case_id"], "story_id": story_id, "case_version": next_version}
         generation = int(prior["generation"]) + 1
+        # A Jones-closed Case simply starts a later generation; only a still
+        # open Case receives the durable supersession relationship.
+        if active:
+            supersede_prior = prior
     else:
         generation = 1
 
@@ -439,6 +466,21 @@ def enqueue_analysis_trigger(
                 detail={"initial_canonical_event_id": event_id, "closure": "JONES_ENTERED_OR_SKIPPED"})
     _case_audit(conn, case_id=case_id, at=at, action="CASE_CREATED",
                 document={"generation": generation, "initial_canonical_event_id": event_id})
+    if supersede_prior is not None:
+        prior_version = int(supersede_prior["case_version"]) + 1
+        conn.execute("UPDATE project_a_cases SET case_version=? WHERE case_id=?",
+                     (prior_version, supersede_prior["case_id"]))
+        conn.execute(
+            "INSERT INTO project_a_case_supersessions(prior_case_id,successor_case_id,trigger_canonical_event_id,"
+            "superseded_at,window_seconds) VALUES (?,?,?,?,?)",
+            (supersede_prior["case_id"], case_id, event_id, at, int(CASE_GROUPING_WINDOW.total_seconds())),
+        )
+        _case_state(conn, case_id=supersede_prior["case_id"], version=prior_version,
+                    status="SUPERSEDED", code="CASE_SUPERSEDED", at=at,
+                    detail={"successor_case_id": case_id, "trigger_canonical_event_id": event_id,
+                            "window_seconds": int(CASE_GROUPING_WINDOW.total_seconds())})
+        _case_audit(conn, case_id=supersede_prior["case_id"], at=at, action="CASE_SUPERSEDED",
+                    document={"successor_case_id": case_id, "trigger_canonical_event_id": event_id})
     _audit(
         conn, at=at, action="ANALYSIS_JOB_QUEUED", story_id=story_id, job_id=job_id,
         document={"analysis_id": analysis_id, "stage": stage, "e1_count": e1_count,
@@ -478,7 +520,8 @@ def _eligible_cases_for_renko(conn: sqlite3.Connection, source_bar_time: str) ->
         "SELECT c.*,m.story_id,h.source_bar_time AS liq_source_bar_time FROM project_a_cases c "
         "JOIN project_a_case_story_map m ON m.case_id=c.case_id "
         "JOIN project_a_case_event_history h ON h.case_id=c.case_id AND h.event_kind='INITIAL_LIQ' "
-        "WHERE c.symbol='XAUUSD' AND c.feed='ICMARKETS' AND c.status!='CLOSED' "
+        "LEFT JOIN project_a_case_supersessions ss ON ss.prior_case_id=c.case_id "
+        "WHERE c.symbol='XAUUSD' AND c.feed='ICMARKETS' AND c.status!='CLOSED' AND ss.prior_case_id IS NULL "
         "AND h.source_bar_time < ? ORDER BY h.source_bar_time,c.case_id", (source_bar_time,)
     ).fetchall()
 
@@ -1673,8 +1716,12 @@ class AnalysisStore:
         conn = self.database.connect()
         try:
             rows = conn.execute(
-                "SELECT c.*,m.story_id FROM project_a_cases c JOIN project_a_case_story_map m ON m.case_id=c.case_id "
-                "WHERE c.status!='CLOSED' ORDER BY c.opened_at,c.case_id",
+                "SELECT c.*,m.story_id,ss.successor_case_id AS superseded_by_case_id,"
+                "ss.superseded_at,CASE WHEN c.status='CLOSED' THEN 'CLOSED' "
+                "WHEN ss.prior_case_id IS NOT NULL THEN 'SUPERSEDED' ELSE c.status END AS effective_status "
+                "FROM project_a_cases c JOIN project_a_case_story_map m ON m.case_id=c.case_id "
+                "LEFT JOIN project_a_case_supersessions ss ON ss.prior_case_id=c.case_id "
+                "WHERE c.status!='CLOSED' AND ss.prior_case_id IS NULL ORDER BY c.opened_at,c.case_id",
             ).fetchall()
             return [dict(row) for row in rows]
         finally:
@@ -1684,7 +1731,11 @@ class AnalysisStore:
         conn = self.database.connect()
         try:
             row = conn.execute(
-                "SELECT c.*,m.story_id FROM project_a_cases c JOIN project_a_case_story_map m ON m.case_id=c.case_id "
+                "SELECT c.*,m.story_id,ss.successor_case_id AS superseded_by_case_id,ss.superseded_at,"
+                "CASE WHEN c.status='CLOSED' THEN 'CLOSED' WHEN ss.prior_case_id IS NOT NULL "
+                "THEN 'SUPERSEDED' ELSE c.status END AS effective_status "
+                "FROM project_a_cases c JOIN project_a_case_story_map m ON m.case_id=c.case_id "
+                "LEFT JOIN project_a_case_supersessions ss ON ss.prior_case_id=c.case_id "
                 "WHERE c.case_id=?", (case_id,),
             ).fetchone()
             return None if row is None else dict(row)
@@ -1695,7 +1746,11 @@ class AnalysisStore:
         conn = self.database.connect()
         try:
             return [dict(row) for row in conn.execute(
-                "SELECT c.*,m.story_id FROM project_a_cases c JOIN project_a_case_story_map m ON m.case_id=c.case_id "
+                "SELECT c.*,m.story_id,ss.successor_case_id AS superseded_by_case_id,ss.superseded_at,"
+                "CASE WHEN c.status='CLOSED' THEN 'CLOSED' WHEN ss.prior_case_id IS NOT NULL "
+                "THEN 'SUPERSEDED' ELSE c.status END AS effective_status "
+                "FROM project_a_cases c JOIN project_a_case_story_map m ON m.case_id=c.case_id "
+                "LEFT JOIN project_a_case_supersessions ss ON ss.prior_case_id=c.case_id "
                 "WHERE c.level_id=? AND c.level_version=? ORDER BY c.generation",
                 (level_id, level_version),
             ).fetchall()]

@@ -4,6 +4,13 @@ Status: **CURRENT AUTHORITY / PARTIALLY IMPLEMENTED / NOT OPERATING**.
 This document supersedes every unlabelled legacy M0 and Session 0–5 planning
 statement for active Project A.
 
+Owner decisions made on 2026-07-30 supersede conflicting product semantics in
+older Case documents. Their exact record is
+[`OWNER_DECISIONS_2026_07_30.md`](OWNER_DECISIONS_2026_07_30.md), and the
+controlled delivery sequence is
+[`IMPLEMENTATION_PLAN_V1_1.md`](IMPLEMENTATION_PLAN_V1_1.md). Current runtime
+status remains unchanged until each step is integrated and proven.
+
 ## Product and authority
 
 Project A is a read-only durable XAUUSD Case flow with a local read-only Case
@@ -19,6 +26,22 @@ post-LIQ E1 is incremental, records `what_changed` (including
 The current product contract and latency instrumentation fields are defined in
 [`BASELINE_E1_PRODUCT_CONTRACT.md`](BASELINE_E1_PRODUCT_CONTRACT.md).
 
+Every valid LIQ Case receives analysis; `IGNORE` is no longer a normal product
+recommendation. A fixed 600-second grouping window starts at the first 1m LIQ
+touch and retouches do not reset it. A later same-level touch starts a new
+generation and makes the earlier Case `SUPERSEDED` for future E1 projection
+without impersonating a Jones close decision. These rules now exist in the
+pure policy layer and the tested Case V2 database/store implementation.
+Case V2 uses an additive, append-only supersession ledger and fail-closed
+managed V1-to-V2 migration. This is source and isolated-test evidence only:
+the production Case database has not been migrated or started.
+
+The approved future analysis routing is Sol for full Baseline, Terra for normal
+incremental E1 analysis, and one bounded Sol re-review for direction reversal,
+source conflict, or invalid evidence. Each material executable E1 may create an
+independent structure-stop, 1R, 24-hour hypothetical outcome. Confidence must
+be labelled as an uncalibrated AI estimate.
+
 The LIQ canonical event and immutable Case facts are the only numeric level
 authority. The TradingView `Liquidity Levels V2` study is required only for
 exact-study presence and bound screenshot/view confirmation. It supplies no
@@ -33,10 +56,10 @@ forbidden; the active capture-plan guard fails closed if they return.
 | Capture | `project_a_capture_service`, loopback `127.0.0.1:8765`, fixed plan `project_a.capture_plan/1.5` |
 | Browser evidence | Chrome CDP `9333`; `9222` may be supplemental only when an approved plan selects it; `4999` is test/acceptance only |
 | Worker | `python -m project_a_analysis.worker --db <Project A DB>` |
-| Case V1 database | `storage/project_a_case.db` only; opening the approved dedicated Case DB through current `AnalysisStore` creates managed `project_a_case_*` schema |
+| Case database | `storage/project_a_case.db` only; current source defines managed Case schema V2 with an additive V1-to-V2 migration, but the production file has not been opened or migrated by this build |
 | Historical database | `storage/project_a.db` is **HISTORICAL / PRE-CASE / READ-ONLY EVIDENCE**. It is not Case V1 authority and must never receive Case schema or Case writes. |
 | Console | `python -m project_a_analysis.console --db <Project A Case DB> <command>`; local read-only operator view |
-| Outputs | Provider, Telegram, Notion runtime output, writers, MT5, broker, and orders are disabled |
+| Outputs | Provider, Telegram, and Notion runtime output are currently disabled pending V1.1 integration; MT5, broker, and orders remain out of scope |
 
 Port 8000 (`python -m ingest.webhook_server`) is **quarantined legacy M0**, not
 an active Project A component. It must not be started or used by Project A.
@@ -62,9 +85,13 @@ outputs.
 ## Maturity and next gate
 
 No Integrated, Validated, Operating, or `VERTICAL_SLICE_PROVEN` claim is valid.
-The next evidence gate is a fresh, read-only plan-1.5 capture with a fresh live
-source, followed by durable Case/Console evidence. It is not authorised by this
-document.
+Case V2 persistence is implemented and regression-tested against isolated
+temporary databases, including the exact 600-second boundary, non-resetting
+retouches, supersession, E1 exclusion, restart/idempotence, migration rollback,
+and partial-schema rejection. The next implementation gate is controlled 9222
+structured evidence integration with an exact target registry and provenance.
+Live provider, Telegram, and Notion runtime activation remain later shadow
+gates and require fresh end-to-end evidence.
 
 The future dedicated-DB initialization procedure is plan-only in
 [`CASE_V1_DATABASE_INITIALIZATION_PLAN.md`](CASE_V1_DATABASE_INITIALIZATION_PLAN.md).

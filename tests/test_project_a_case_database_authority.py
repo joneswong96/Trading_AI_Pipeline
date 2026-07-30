@@ -13,7 +13,7 @@ from project_a.case_database import (
     require_case_database,
 )
 from project_a_analysis import cli, console, worker
-from project_a_analysis.case_schema import CASE_SCHEMA_CHECKSUM, CASE_SCHEMA_VERSION
+from project_a_analysis.case_schema import CASE_SCHEMA_HISTORY
 from project_a_analysis.store import AnalysisStore
 
 
@@ -75,5 +75,5 @@ def test_isolated_temporary_case_database_initializes_idempotently_without_outpu
         "project_a_cases_active_idx", "project_a_case_event_history_case_idx",
         "project_a_case_state_history_case_idx", "project_a_case_renko_projections_case_idx",
     } <= indexes
-    assert metadata == [(CASE_SCHEMA_VERSION, CASE_SCHEMA_CHECKSUM)]
+    assert metadata == list(CASE_SCHEMA_HISTORY)
     assert external_counts == {key: 0 for key in external_counts}
