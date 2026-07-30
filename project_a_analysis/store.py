@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
-from contracts import PROJECT_A_GRADE_SCHEMA_V1, canonical_json, validate_contract
+from contracts import PROJECT_A_GRADE_SCHEMA_V2, canonical_json, validate_contract
 from ingest.project_a.database import ProjectADatabase
 from project_a.case_database import require_case_database
 from project_a.case_contract import CASE_TERMINAL_STATES, RENKO_MATERIAL_EVENTS, case_creation_rejection
@@ -24,7 +24,7 @@ from project_a.failure_detail import safe_failure_json
 
 from .capability import degraded_evidence_gate, evidence_capabilities
 from .case_schema import ensure_case_schema
-from .schema import ensure_runtime_attestation_schema, ensure_schema
+from .schema import ensure_routing_ledger_schema, ensure_runtime_attestation_schema, ensure_schema
 from .story_memory import build_story_memory
 
 
@@ -1071,6 +1071,7 @@ class AnalysisStore:
         try:
             ensure_schema(conn, applied)
             ensure_runtime_attestation_schema(conn)
+            ensure_routing_ledger_schema(conn)
             ensure_case_schema(conn, applied)
         finally:
             conn.close()
@@ -1478,8 +1479,9 @@ class AnalysisStore:
             conn.close()
 
     def begin_provider_attempt(self, job: dict, *, model: str, request_manifest_sha256: str,
-                               client_request_id: str, at: datetime) -> str:
-        idempotency_key = "project-a-" + job["analysis_id"]
+                               client_request_id: str, at: datetime,
+                               idempotency_key: str | None = None) -> str:
+        idempotency_key = idempotency_key or ("project-a-" + job["analysis_id"])
         at_text = utc_z(at)
         with self.database.transaction(immediate=True) as conn:
             existing = conn.execute(
@@ -1508,11 +1510,120 @@ class AnalysisStore:
                              "request_manifest_sha256": request_manifest_sha256})
             return attempt_id
 
+    def routing_candidate(self, job_id: str, attempt_number: int) -> dict | None:
+        if attempt_number not in (1, 2):
+            raise ValueError("invalid bounded routing attempt")
+        conn = self.database.connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM project_a_analysis_routing_ledger "
+                "WHERE job_id=? AND attempt_number=?",
+                (job_id, attempt_number),
+            ).fetchone()
+            if row is None:
+                return None
+            value = dict(row)
+            value["grade"] = json.loads(value.pop("candidate_grade_json"))
+            return value
+        finally:
+            conn.close()
+
+    def record_routing_candidate(self, *, job: dict, attempt_number: int, role: str,
+                                 route: str, model: str, reasoning_effort: str,
+                                 request_manifest_sha256: str, client_request_id: str,
+                                 idempotency_key: str, response, at: datetime,
+                                 review_reason: str | None = None) -> None:
+        """Persist every returned candidate before any bounded handoff decision."""
+        if attempt_number not in (1, 2) or role not in {"PRIMARY", "SOL_REVIEW"}:
+            raise ValueError("invalid bounded routing attempt")
+        if (
+            attempt_number == 1
+            and (role != "PRIMARY" or route not in {"SOL", "TERRA"} or review_reason is not None)
+        ):
+            raise ValueError("primary routing candidate identity is invalid")
+        if (
+            attempt_number == 2
+            and (
+                role != "SOL_REVIEW" or route != "SOL_REVIEW"
+                or review_reason not in {
+                    "DIRECTION_REVERSAL", "EVIDENCE_CONFLICT_OR_INVALID",
+                }
+            )
+        ):
+            raise ValueError("Sol review routing candidate identity is invalid")
+        if reasoning_effort != "medium":
+            raise ValueError("Project A routing effort must be medium")
+        validate_contract(PROJECT_A_GRADE_SCHEMA_V2, response.grade)
+        validate_analysis_result(response.grade)
+        expected_identity = {
+            "story_id": job["story_id"], "analysis_id": job["analysis_id"],
+            "parent_analysis_id": job["parent_analysis_id"], "stage": job["stage"],
+            "e1_count": job["e1_count"],
+        }
+        if any(response.grade.get(key) != value for key, value in expected_identity.items()):
+            raise RuntimeError("routing candidate identity does not match the durable job")
+        confidence = response.grade["confidence"]
+        expected_band = (
+            "LOW" if confidence < 0.4 else "MEDIUM" if confidence < 0.6
+            else "HIGH" if confidence < 0.8 else "VERY_HIGH"
+        )
+        if response.grade["probability_band"] != expected_band:
+            raise RuntimeError("routing candidate probability band is inconsistent")
+        grade_json = canonical_json(response.grade)
+        with self.database.transaction(immediate=True) as conn:
+            routing_id = _digest("routing_", job["job_id"], str(attempt_number))
+            existing = conn.execute("SELECT * FROM project_a_analysis_routing_ledger WHERE job_id=? AND attempt_number=?", (job["job_id"], attempt_number)).fetchone()
+            if existing is not None:
+                if (
+                    existing["request_manifest_sha256"] != request_manifest_sha256
+                    or existing["client_request_id"] != client_request_id
+                    or existing["model"] != model
+                    or existing["response_id"] != response.response_id
+                ):
+                    raise RuntimeError("routing retry identity conflicts with durable attempt")
+                return
+            requested = conn.execute(
+                "SELECT * FROM project_a_provider_attempts WHERE job_id=? "
+                "AND idempotency_key=? AND outcome='REQUESTED'",
+                (job["job_id"], idempotency_key),
+            ).fetchone()
+            if (
+                requested is None
+                or requested["model"] != model
+                or requested["request_manifest_sha256"] != request_manifest_sha256
+                or requested["client_request_id"] != client_request_id
+            ):
+                raise RuntimeError("routing candidate has no matching durable request")
+            conn.execute(
+                "INSERT INTO project_a_analysis_routing_ledger(routing_id,job_id,attempt_number,role,route,model,reasoning_effort,request_manifest_sha256,client_request_id,candidate_grade_json,candidate_grade_sha256,raw_response_sha256,response_id,provider_request_id,review_reason,recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (routing_id, job["job_id"], attempt_number, role, route, model, reasoning_effort,
+                 request_manifest_sha256, client_request_id, grade_json,
+                 hashlib.sha256(grade_json.encode()).hexdigest(), response.raw_response_sha256,
+                 response.response_id, response.provider_request_id, review_reason, utc_z(at)),
+            )
+            validated_id = _digest(
+                "provider_validated_", requested["attempt_id"], response.response_id
+            )
+            conn.execute(
+                "INSERT INTO project_a_provider_attempts(attempt_id,job_id,idempotency_key,"
+                "client_request_id,provider_response_id,provider_request_id,model,started_at,"
+                "ended_at,outcome,request_manifest_sha256,raw_response_sha256) "
+                "VALUES (?,?,?,?,?,?,?,?,?,'VALIDATED',?,?)",
+                (
+                    validated_id, job["job_id"], idempotency_key, client_request_id,
+                    response.response_id, response.provider_request_id, model,
+                    requested["started_at"], utc_z(at), request_manifest_sha256,
+                    response.raw_response_sha256,
+                ),
+            )
+            _audit(conn, at=utc_z(at), action="ROUTING_CANDIDATE_RECORDED", story_id=job["story_id"], job_id=job["job_id"], document={"attempt_number": attempt_number, "role": role, "route": route, "model": model, "reasoning_effort": reasoning_effort, "request_manifest_sha256": request_manifest_sha256, "review_reason": review_reason})
+
     def complete(self, *, job: dict, grade: dict, model: str, client_request_id: str,
                  response_id: str, provider_request_id: str | None, raw_response_sha256: str,
-                 request_manifest_sha256: str, at: datetime) -> None:
+                 request_manifest_sha256: str, at: datetime,
+                 idempotency_key: str | None = None) -> None:
         at_text = utc_z(at)
-        validate_contract(PROJECT_A_GRADE_SCHEMA_V1, grade)
+        validate_contract(PROJECT_A_GRADE_SCHEMA_V2, grade)
         validate_analysis_result(grade)
         expected_identity = {
             "story_id": job["story_id"], "analysis_id": job["analysis_id"],
@@ -1544,21 +1655,46 @@ class AnalysisStore:
             if conn.execute("SELECT 1 FROM project_a_analysis_results WHERE analysis_id=?",
                             (job["analysis_id"],)).fetchone():
                 return
-            attempt = conn.execute(
-                "SELECT * FROM project_a_provider_attempts WHERE job_id=? AND outcome='REQUESTED' "
-                "ORDER BY started_at DESC LIMIT 1", (job["job_id"],),
-            ).fetchone()
+            if idempotency_key is None:
+                attempt = conn.execute(
+                    "SELECT * FROM project_a_provider_attempts WHERE job_id=? "
+                    "AND outcome='REQUESTED' ORDER BY started_at DESC,attempt_id DESC LIMIT 1",
+                    (job["job_id"],),
+                ).fetchone()
+            else:
+                attempt = conn.execute(
+                    "SELECT * FROM project_a_provider_attempts WHERE job_id=? "
+                    "AND idempotency_key=? AND outcome='REQUESTED'",
+                    (job["job_id"], idempotency_key),
+                ).fetchone()
             if attempt is None:
                 raise RuntimeError("durable provider attempt is missing")
+            if (
+                attempt["model"] != model
+                or attempt["client_request_id"] != client_request_id
+                or attempt["request_manifest_sha256"] != request_manifest_sha256
+            ):
+                raise RuntimeError("final provider response does not match durable request")
             validated_attempt = _digest("provider_validated_", attempt["attempt_id"], response_id)
-            conn.execute(
-                "INSERT INTO project_a_provider_attempts(attempt_id,job_id,idempotency_key,client_request_id,"
-                "provider_response_id,provider_request_id,model,started_at,ended_at,outcome,"
-                "request_manifest_sha256,raw_response_sha256) VALUES (?,?,?,?,?,?,?,?,?,'VALIDATED',?,?)",
-                (validated_attempt, job["job_id"], attempt["idempotency_key"], client_request_id,
-                 response_id, provider_request_id, model, attempt["started_at"], at_text,
-                 request_manifest_sha256, raw_response_sha256),
-            )
+            existing_validated = conn.execute(
+                "SELECT * FROM project_a_provider_attempts WHERE job_id=? "
+                "AND idempotency_key=? AND outcome='VALIDATED'",
+                (job["job_id"], attempt["idempotency_key"]),
+            ).fetchone()
+            if existing_validated is None:
+                conn.execute(
+                    "INSERT INTO project_a_provider_attempts(attempt_id,job_id,idempotency_key,client_request_id,"
+                    "provider_response_id,provider_request_id,model,started_at,ended_at,outcome,"
+                    "request_manifest_sha256,raw_response_sha256) VALUES (?,?,?,?,?,?,?,?,?,'VALIDATED',?,?)",
+                    (validated_attempt, job["job_id"], attempt["idempotency_key"], client_request_id,
+                     response_id, provider_request_id, model, attempt["started_at"], at_text,
+                     request_manifest_sha256, raw_response_sha256),
+                )
+            elif (
+                existing_validated["provider_response_id"] != response_id
+                or existing_validated["raw_response_sha256"] != raw_response_sha256
+            ):
+                raise RuntimeError("validated provider response identity conflict")
             conn.execute(
                 "INSERT INTO project_a_analysis_results(analysis_id,story_id,job_id,parent_analysis_id,"
                 "completed_at,grade_json,grade_sha256,evidence_manifest_sha256,client_request_id,"

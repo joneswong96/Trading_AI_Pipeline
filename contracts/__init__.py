@@ -6,12 +6,13 @@ ontology retirement; git history preserves them. Only the current Project A Grad
 contract and the generic canonical-JSON / validation helpers remain.
 """
 
-from .registry import PROJECT_A_GRADE_SCHEMA_V1
+from .registry import PROJECT_A_GRADE_SCHEMA_V1, PROJECT_A_GRADE_SCHEMA_V2
 from .validation import ContractError, canonical_json, canonical_json_bytes, validate_contract
 
 __all__ = [
     "ContractError",
     "PROJECT_A_GRADE_SCHEMA_V1",
+    "PROJECT_A_GRADE_SCHEMA_V2",
     "canonical_json",
     "canonical_json_bytes",
     "validate_contract",

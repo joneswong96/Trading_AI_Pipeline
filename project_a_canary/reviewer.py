@@ -37,6 +37,7 @@ class DeterministicCanaryReviewer:
             "stage": job["stage"],
             "e1_count": job["e1_count"],
             "expected_direction": "SHORT",
+            "setup_hypothesis": "REJECTION",
             # Opportunity Grade is independent of Entry Decision.
             "grade": "A",
             "probability_band": "VERY_HIGH",

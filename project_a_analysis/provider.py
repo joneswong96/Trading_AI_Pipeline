@@ -1,4 +1,4 @@
-"""Official OpenAI Responses API adapter with a one-request SHADOW gate."""
+"""Official OpenAI Responses API adapter with a bounded SHADOW routing gate."""
 from __future__ import annotations
 
 import base64
@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from contracts import PROJECT_A_GRADE_SCHEMA_V1, canonical_json, validate_contract
+from contracts import PROJECT_A_GRADE_SCHEMA_V2, canonical_json, validate_contract
 from contracts.registry import schema_path
 from project_a.product_contract import validate_analysis_result
 from project_a_ai_review.parser import parse_model_json
@@ -29,6 +29,10 @@ an incremental what_changed value; use NO_MATERIAL_CHANGE when appropriate.
 Technical uncertainty must fail closed to WAIT. Provider or schema failures are
 handled outside the model and must never become an entry decision.
 For E1_DELTA, reason from inherited story context plus only the latest bounded delta.
+Confidence is an AI estimate only, never a calibrated win rate. Never return IGNORE;
+both rejection and strong breakout continuation are opportunity hypotheses.
+When routing.role is SOL_REVIEW, independently adjudicate the supplied primary
+candidate against the same immutable evidence and the explicit review reason.
 """
 
 
@@ -59,7 +63,10 @@ class OpenAIProviderConfig:
     billing_confirmed: bool
     approve_one_shadow_request: bool
     timeout_seconds: float = 90.0
-    max_attempts: int = 2
+    max_attempts: int = 1
+
+    SOL_MODEL = "gpt-5.6-sol"
+    TERRA_MODEL = "gpt-5.6-terra"
 
     @classmethod
     def from_env(cls, *, approve_one_shadow_request: bool = False) -> "OpenAIProviderConfig":
@@ -70,13 +77,13 @@ class OpenAIProviderConfig:
             in {"1", "true", "yes", "on"},
             approve_one_shadow_request=approve_one_shadow_request,
             timeout_seconds=float(os.getenv("PROJECT_A_OPENAI_TIMEOUT_SECONDS", "90")),
-            max_attempts=int(os.getenv("PROJECT_A_OPENAI_MAX_ATTEMPTS", "2")),
+            max_attempts=int(os.getenv("PROJECT_A_OPENAI_MAX_ATTEMPTS", "1")),
         )
 
     @property
     def enabled(self) -> bool:
         return bool(
-            self.api_key and self.model and self.billing_confirmed
+            self.api_key and self.billing_confirmed
             and self.approve_one_shadow_request
         )
 
@@ -84,16 +91,14 @@ class OpenAIProviderConfig:
         missing = []
         if not self.api_key:
             missing.append("OPENAI_API_KEY")
-        if not self.model:
-            missing.append("PROJECT_A_OPENAI_MODEL")
         if not self.billing_confirmed:
             missing.append("PROJECT_A_OPENAI_BILLING_CONFIRMED=true")
         if not self.approve_one_shadow_request:
             missing.append("--approve-one-shadow-request")
         if missing:
             raise ProviderFailure("PROVIDER_DISABLED", "activation gate not satisfied: " + ", ".join(missing))
-        if not (1 <= self.max_attempts <= 3):
-            raise ProviderFailure("CONFIG_INVALID", "PROJECT_A_OPENAI_MAX_ATTEMPTS must be 1..3")
+        if self.max_attempts != 1:
+            raise ProviderFailure("CONFIG_INVALID", "PROJECT_A_OPENAI_MAX_ATTEMPTS must be 1 for bounded routing")
         if not (5 <= self.timeout_seconds <= 180):
             raise ProviderFailure("CONFIG_INVALID", "PROJECT_A_OPENAI_TIMEOUT_SECONDS must be 5..180")
 
@@ -119,7 +124,7 @@ def build_request_document(job: Mapping[str, Any], evidence: CapturedEvidence) -
             "liquidity_event": context["canonical_event"],
             "full_baseline_evidence": evidence.structured_evidence,
         }
-    return {
+    document = {
         "schema_version": "project_a.openai_analysis_request/1.0",
         "story_id": job["story_id"],
         "analysis_id": job["analysis_id"],
@@ -134,21 +139,34 @@ def build_request_document(job: Mapping[str, Any], evidence: CapturedEvidence) -
         ],
         "safety": context["safety"],
     }
+    route = job.get("route")
+    if route is not None:
+        document["routing"] = {
+            "route": route,
+            "role": job.get("routing_role"),
+            "reasoning_effort": job.get("reasoning_effort"),
+            "review_reason": job.get("review_reason"),
+            "primary_candidate": job.get("primary_candidate"),
+            "maximum_provider_calls_for_job": 2,
+        }
+    return document
 
 
-def request_manifest_sha256(job: Mapping[str, Any], evidence: CapturedEvidence, model: str) -> str:
+def request_manifest_sha256(job: Mapping[str, Any], evidence: CapturedEvidence, model: str,
+                            reasoning_effort: str = "medium") -> str:
     document = {
         "model": model,
+        "reasoning_effort": reasoning_effort,
         "instructions_sha256": hashlib.sha256(SYSTEM_INSTRUCTIONS.encode("utf-8")).hexdigest(),
         "request": build_request_document(job, evidence),
-        "output_schema": PROJECT_A_GRADE_SCHEMA_V1,
+        "output_schema": PROJECT_A_GRADE_SCHEMA_V2,
     }
     return hashlib.sha256(canonical_json(document).encode("utf-8")).hexdigest()
 
 
 def validate_grade(grade: dict[str, Any], job: Mapping[str, Any]) -> dict[str, Any]:
     try:
-        validate_contract(PROJECT_A_GRADE_SCHEMA_V1, grade)
+        validate_contract(PROJECT_A_GRADE_SCHEMA_V2, grade)
     except Exception as exc:
         raise ProviderFailure("MALFORMED_MODEL_OUTPUT", "strict Grade schema validation failed") from exc
     expected = {
@@ -192,6 +210,14 @@ class OpenAIResponsesProvider:
     @property
     def model(self) -> str:
         return self.config.model or "UNCONFIGURED"
+
+    def model_for(self, job: Mapping[str, Any]) -> str:
+        route = job.get("route") or ("SOL" if job.get("stage") == "LIQ_BASELINE" else "TERRA")
+        if route in {"SOL", "SOL_REVIEW"}:
+            return OpenAIProviderConfig.SOL_MODEL
+        if route == "TERRA":
+            return OpenAIProviderConfig.TERRA_MODEL
+        raise ProviderFailure("ROUTE_INVALID", "missing or unsupported Project A route")
 
     def _client_instance(self):
         self.config.assert_enabled()
@@ -239,27 +265,33 @@ class OpenAIResponsesProvider:
                client_request_id: str, idempotency_key: str) -> ProviderResponse:
         client = self._client_instance()
         request_document = build_request_document(job, evidence)
-        schema = json.loads(schema_path(PROJECT_A_GRADE_SCHEMA_V1).read_text(encoding="utf-8"))
+        model = self.model_for(job)
+        effort = job.get("reasoning_effort", "medium")
+        if effort != "medium":
+            raise ProviderFailure("ROUTE_INVALID", "Project A routing requires medium reasoning effort")
+        schema = json.loads(schema_path(PROJECT_A_GRADE_SCHEMA_V2).read_text(encoding="utf-8"))
         last: ProviderFailure | None = None
         for attempt in range(self.config.max_attempts):
             try:
                 response = client.responses.create(
-                    model=self.config.model,
+                    model=model,
                     instructions=SYSTEM_INSTRUCTIONS,
                     input=[{"role": "user", "content": self._content(request_document, evidence)}],
                     text={
                         "format": {
                             "type": "json_schema",
-                            "name": "project_a_grade_v1",
+                            "name": "project_a_grade_v2",
                             "strict": True,
                             "schema": schema,
                         }
                     },
+                    reasoning={"effort": effort},
+                    tools=[],
                     metadata={
                         "story_id": str(job["story_id"]),
                         "analysis_id": str(job["analysis_id"]),
                         "stage": str(job["stage"]),
-                        "mode": "SHADOW",
+                        "mode": "SHADOW", "route": str(job.get("route") or ("SOL" if job.get("stage") == "LIQ_BASELINE" else "TERRA")),
                     },
                     extra_headers={
                         "Idempotency-Key": idempotency_key,
@@ -282,7 +314,7 @@ class OpenAIResponsesProvider:
                     response_id=response_id,
                     provider_request_id=getattr(response, "_request_id", None),
                     client_request_id=client_request_id,
-                    model=self.config.model,
+                    model=model,
                     raw_response_sha256=hashlib.sha256(raw.encode("utf-8")).hexdigest(),
                 )
             except ProviderFailure:

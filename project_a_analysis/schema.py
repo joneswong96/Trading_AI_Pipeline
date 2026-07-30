@@ -221,6 +221,36 @@ CREATE TABLE IF NOT EXISTS project_a_analysis_worker_runtime (
 );
 """
 
+# Deliberately additive: the V1 analysis schema checksum remains frozen for
+# historical databases while routing evidence is independently append-only.
+ROUTING_LEDGER_SCHEMA = r"""
+CREATE TABLE IF NOT EXISTS project_a_analysis_routing_ledger (
+  routing_id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL REFERENCES project_a_analysis_jobs(job_id),
+  attempt_number INTEGER NOT NULL CHECK(attempt_number IN (1,2)),
+  role TEXT NOT NULL CHECK(role IN ('PRIMARY','SOL_REVIEW')),
+  route TEXT NOT NULL CHECK(route IN ('SOL','TERRA','SOL_REVIEW')),
+  model TEXT NOT NULL,
+  reasoning_effort TEXT NOT NULL CHECK(reasoning_effort='medium'),
+  request_manifest_sha256 TEXT NOT NULL,
+  client_request_id TEXT NOT NULL,
+  candidate_grade_json TEXT NOT NULL,
+  candidate_grade_sha256 TEXT NOT NULL,
+  raw_response_sha256 TEXT NOT NULL,
+  response_id TEXT NOT NULL,
+  provider_request_id TEXT,
+  review_reason TEXT,
+  recorded_at TEXT NOT NULL,
+  UNIQUE(job_id,attempt_number)
+);
+CREATE TRIGGER IF NOT EXISTS project_a_analysis_routing_ledger_no_update
+  BEFORE UPDATE ON project_a_analysis_routing_ledger
+  BEGIN SELECT RAISE(ABORT, 'project_a_analysis_routing_ledger is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS project_a_analysis_routing_ledger_no_delete
+  BEFORE DELETE ON project_a_analysis_routing_ledger
+  BEGIN SELECT RAISE(ABORT, 'project_a_analysis_routing_ledger is append-only'); END;
+"""
+
 
 def ensure_schema(conn, applied_at: str) -> None:
     conn.executescript(SCHEMA)
@@ -238,4 +268,8 @@ def ensure_schema(conn, applied_at: str) -> None:
 def ensure_runtime_attestation_schema(conn) -> None:
     """Create only the additive, non-authoritative worker runtime ledger."""
     conn.executescript(RUNTIME_ATTESTATION_SCHEMA)
+
+
+def ensure_routing_ledger_schema(conn) -> None:
+    conn.executescript(ROUTING_LEDGER_SCHEMA)
 

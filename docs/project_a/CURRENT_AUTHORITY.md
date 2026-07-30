@@ -42,6 +42,16 @@ source conflict, or invalid evidence. Each material executable E1 may create an
 independent structure-stop, 1R, 24-hour hypothetical outcome. Confidence must
 be labelled as an uncalibrated AI estimate.
 
+The deterministic Baseline/E1 routing gate and Grade V2 output contract are
+implemented and regression-tested against isolated databases (`915 passed,
+1 skipped`): Baselines select
+`gpt-5.6-sol`, normal E1s select `gpt-5.6-terra`, and only one Sol review may
+follow a direction reversal or conflicting/invalid evidence. The append-only
+routing ledger records route, model, medium reasoning effort, request SHA, and
+each returned candidate. Returned candidates survive process loss so a restart
+does not repeat a paid provider call. This is not deployed or Operating; no
+live provider request was made by this implementation.
+
 The LIQ canonical event and immutable Case facts are the only numeric level
 authority. The TradingView `Liquidity Levels V2` study is required only for
 exact-study presence and bound screenshot/view confirmation. It supplies no

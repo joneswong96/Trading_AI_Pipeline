@@ -24,6 +24,7 @@ from project_a_analysis.provider import (
     ProviderFailure,
     ProviderResponse,
     build_request_document,
+    validate_grade,
 )
 from project_a_analysis.store import (
     AnalysisStore, CapturedEvidence, OWNER_CAPTURE_RECOVERY_CONFIRMATION,
@@ -220,7 +221,8 @@ def grade(job):
     return {
         "story_id": job["story_id"], "analysis_id": job["analysis_id"],
         "parent_analysis_id": job["parent_analysis_id"], "stage": job["stage"],
-        "e1_count": job["e1_count"], "expected_direction": "SHORT", "grade": "B+",
+        "e1_count": job["e1_count"], "expected_direction": "SHORT",
+        "setup_hypothesis": "REJECTION", "grade": "B+",
         "probability_band": "HIGH",
         "entry_gate": BASELINE_ENTRY_GATE if job["stage"] == "LIQ_BASELINE" else E1_ENTRY_GATE,
         "entry_decision": "WAIT", "analysis_status": "COMPLETE",
@@ -316,7 +318,97 @@ def test_e1_intake_projects_to_case_and_runs_incremental_review(tmp_path):
         assert ingest.receive(raw(e1(number))).accepted
         assert worker.tick()["processed"] == 1
     assert [call[0]["stage"] for call in provider.calls] == ["LIQ_BASELINE", "E1_DELTA", "E1_DELTA"]
+    assert [call[0]["route"] for call in provider.calls] == ["SOL", "TERRA", "TERRA"]
     assert [call[0]["e1_count"] for call in provider.calls] == [0, 1, 2]
+
+
+def test_direction_reversal_gets_exactly_one_sol_review(tmp_path):
+    class ReversingProvider(FakeProvider):
+        def invoke(self, **kwargs):
+            response = super().invoke(**kwargs)
+            if kwargs["job"]["stage"] == "E1_DELTA":
+                candidate = dict(response.grade)
+                candidate["expected_direction"] = "LONG"
+                return ProviderResponse(candidate, response.response_id, response.provider_request_id,
+                                        response.client_request_id, response.model,
+                                        response.raw_response_sha256)
+            return response
+
+    path, clock, ingest, store, capture, _provider, _worker = make_system(tmp_path)
+    provider = ReversingProvider()
+    worker = AnalysisWorker(store=store, capture=capture, provider=provider,
+                            worker_id="routed", clock=clock)
+    ingest.receive(raw(liq()))
+    worker.tick()
+    clock.value = datetime(2026, 7, 20, 1, 2, 21, tzinfo=timezone.utc)
+    ingest.receive(raw(e1()))
+    worker.tick()
+    assert [call[0]["route"] for call in provider.calls] == ["SOL", "TERRA", "SOL_REVIEW"]
+    assert provider.calls[-1][0]["review_reason"] == "DIRECTION_REVERSAL"
+    assert provider.calls[-1][0]["primary_candidate"]["expected_direction"] == "LONG"
+    ledger = store.database.connect()
+    try:
+        rows = ledger.execute("SELECT route,reasoning_effort FROM project_a_analysis_routing_ledger ORDER BY recorded_at,routing_id").fetchall()
+        e1_job_id = next(
+            item["job_id"] for item in store.inspect_jobs("COMPLETED")
+            if item["stage"] == "E1_DELTA"
+        )
+        attempts = ledger.execute(
+            "SELECT idempotency_key,client_request_id,model,outcome,"
+            "request_manifest_sha256 FROM project_a_provider_attempts "
+            "WHERE job_id=? ORDER BY idempotency_key,outcome",
+            (e1_job_id,),
+        ).fetchall()
+    finally:
+        ledger.close()
+    assert {(row["route"], row["reasoning_effort"]) for row in rows} == {
+        ("SOL", "medium"), ("TERRA", "medium"), ("SOL_REVIEW", "medium")
+    }
+    assert len(attempts) == 4
+    assert {row["outcome"] for row in attempts} == {"REQUESTED", "VALIDATED"}
+    assert sum(row["idempotency_key"].endswith("-primary") for row in attempts) == 2
+    assert sum(row["idempotency_key"].endswith("-sol-review") for row in attempts) == 2
+    assert all(len(row["request_manifest_sha256"]) == 64 for row in attempts)
+
+
+@pytest.mark.parametrize("flag", ["CONFLICT", "INVALID"])
+def test_evidence_conflict_or_invalid_gets_exactly_one_sol_review(tmp_path, flag):
+    class RoutedEvidenceCapture(CompleteCapture):
+        def capture(self, job):
+            evidence = super().capture(job)
+            if job["stage"] != "E1_DELTA":
+                return evidence
+            structured = deepcopy(evidence.structured_evidence)
+            target_ids = {
+                "read_9222_xau_closed_ohlc_1m_5m",
+            }
+            if flag == "INVALID":
+                target_ids.add("read_9333_xau_closed_ohlc_5m")
+            for item in structured["structured_read_results"]:
+                if item["request_id"] in target_ids:
+                    item["fields"]["open"] = flag
+            return CapturedEvidence(
+                manifest=evidence.manifest,
+                structured_evidence=structured,
+                images=evidence.images,
+            )
+
+    path, clock, ingest, store, _capture, _provider, _worker = make_system(tmp_path)
+    capture = RoutedEvidenceCapture(tmp_path / "routed-evidence")
+    provider = FakeProvider()
+    worker = AnalysisWorker(
+        store=store, capture=capture, provider=provider,
+        worker_id="evidence-review", clock=clock,
+    )
+    ingest.receive(raw(liq()))
+    assert worker.tick()["status"] == "COMPLETED"
+    clock.value = datetime(2026, 7, 20, 1, 2, 21, tzinfo=timezone.utc)
+    ingest.receive(raw(e1()))
+    assert worker.tick()["status"] == "COMPLETED"
+    assert [call[0]["route"] for call in provider.calls] == [
+        "SOL", "TERRA", "SOL_REVIEW",
+    ]
+    assert provider.calls[-1][0]["review_reason"] == "EVIDENCE_CONFLICT_OR_INVALID"
 
 
 def test_e1_three_update_chain_forms_single_case_story_parent_chain(tmp_path):
@@ -667,6 +759,76 @@ def test_malformed_model_json_fails_closed_in_official_adapter(tmp_path):
                       idempotency_key="idempotent")
 
 
+def test_official_adapter_pins_sol_terra_medium_and_disables_tools(tmp_path):
+    path, clock, ingest, store, capture, provider, worker = make_system(tmp_path)
+    ingest.receive(raw(liq()))
+    pending = claim_capture(store, clock)
+    evidence = capture.capture(pending)
+    record_claimed(store, pending, evidence, clock)
+    baseline, evidence = store.load_job_bundle(pending["job_id"])
+    calls = []
+
+    class Responses:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            routed_job = baseline if len(calls) == 1 else e1_job
+            return SimpleNamespace(
+                output_text=canonical_json(grade(routed_job)),
+                id=f"resp_{len(calls)}", _request_id=f"req_{len(calls)}",
+            )
+
+    direct = OpenAIResponsesProvider(
+        OpenAIProviderConfig("wrong-generic-model", "not-logged", True, True),
+        client=SimpleNamespace(responses=Responses()),
+    )
+    baseline = {
+        **baseline, "route": "SOL", "routing_role": "PRIMARY",
+        "reasoning_effort": "medium", "review_reason": None,
+        "primary_candidate": None,
+    }
+    direct.invoke(
+        job=baseline, evidence=evidence, client_request_id="baseline-client",
+        idempotency_key="baseline-key",
+    )
+    e1_job = {
+        **baseline,
+        "analysis_id": "analysis_" + "1" * 32,
+        "parent_analysis_id": baseline["analysis_id"],
+        "stage": "E1_DELTA", "e1_count": 1,
+        "route": "TERRA", "routing_role": "PRIMARY",
+    }
+    direct.invoke(
+        job=e1_job, evidence=evidence, client_request_id="e1-client",
+        idempotency_key="e1-key",
+    )
+    assert [call["model"] for call in calls] == [
+        OpenAIProviderConfig.SOL_MODEL, OpenAIProviderConfig.TERRA_MODEL,
+    ]
+    assert all(call["reasoning"] == {"effort": "medium"} for call in calls)
+    assert all(call["tools"] == [] for call in calls)
+    assert all(call["text"]["format"]["strict"] is True for call in calls)
+
+
+@pytest.mark.parametrize("hypothesis", ["REJECTION", "BREAKOUT_CONTINUATION"])
+def test_v2_grade_accepts_both_owner_approved_opportunity_hypotheses(tmp_path, hypothesis):
+    path, clock, ingest, store, capture, provider, worker = make_system(tmp_path)
+    ingest.receive(raw(liq()))
+    job = store.inspect_jobs()[0]
+    candidate = grade(job)
+    candidate["setup_hypothesis"] = hypothesis
+    assert validate_grade(candidate, job)["setup_hypothesis"] == hypothesis
+
+
+def test_v2_grade_rejects_neutral_direction(tmp_path):
+    path, clock, ingest, store, capture, provider, worker = make_system(tmp_path)
+    ingest.receive(raw(liq()))
+    job = store.inspect_jobs()[0]
+    candidate = grade(job)
+    candidate["expected_direction"] = "NEUTRAL"
+    with pytest.raises(ProviderFailure, match="strict Grade schema"):
+        validate_grade(candidate, job)
+
+
 def test_story_state_updates_only_after_validated_output(tmp_path):
     path, clock, ingest, store, capture, provider, worker = make_system(tmp_path)
     ingest.receive(raw(liq()))
@@ -694,8 +856,56 @@ def test_restart_reuses_provider_idempotency_key_without_duplicate_effect(tmp_pa
     restarted = AnalysisWorker(store=store, capture=capture, provider=provider,
                                worker_id="after-restart", clock=clock)
     assert restarted.tick()["status"] == "COMPLETED"
-    assert len(provider.calls) == 2 and len(provider.unique) == 1
+    assert len(provider.calls) == 1 and len(provider.unique) == 1
     assert len(store.inspect_jobs("COMPLETED")) == 1
+
+
+def test_restart_after_terra_and_sol_candidates_does_not_call_provider_again(tmp_path):
+    class ReversingProvider(FakeProvider):
+        def invoke(self, **kwargs):
+            response = super().invoke(**kwargs)
+            if kwargs["job"]["stage"] == "E1_DELTA":
+                candidate = dict(response.grade)
+                candidate["expected_direction"] = "LONG"
+                return ProviderResponse(
+                    candidate, response.response_id, response.provider_request_id,
+                    response.client_request_id, response.model,
+                    response.raw_response_sha256,
+                )
+            return response
+
+    path, clock, ingest, store, capture, _provider, _worker = make_system(tmp_path)
+    provider = ReversingProvider()
+    healthy = AnalysisWorker(
+        store=store, capture=capture, provider=provider,
+        worker_id="baseline-before-review-crash", clock=clock,
+    )
+    ingest.receive(raw(liq()))
+    assert healthy.tick()["status"] == "COMPLETED"
+    clock.value = datetime(2026, 7, 20, 1, 2, 21, tzinfo=timezone.utc)
+    ingest.receive(raw(e1()))
+
+    def crash():
+        raise RuntimeError("simulated loss after bounded Sol review")
+
+    crashing = AnalysisWorker(
+        store=store, capture=capture, provider=provider,
+        worker_id="review-before-restart", clock=clock,
+        after_provider_hook=crash,
+    )
+    with pytest.raises(RuntimeError, match="bounded Sol review"):
+        crashing.tick()
+    assert [call[0]["route"] for call in provider.calls] == [
+        "SOL", "TERRA", "SOL_REVIEW",
+    ]
+    calls_before_restart = len(provider.calls)
+    clock.value += timedelta(seconds=181)
+    restarted = AnalysisWorker(
+        store=store, capture=capture, provider=provider,
+        worker_id="review-after-restart", clock=clock,
+    )
+    assert restarted.tick()["status"] == "COMPLETED"
+    assert len(provider.calls) == calls_before_restart
 
 
 @pytest.mark.parametrize("decision", ["ENTERED", "SKIPPED"])

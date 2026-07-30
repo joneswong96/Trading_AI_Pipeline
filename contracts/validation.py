@@ -13,7 +13,7 @@ from referencing import Registry, Resource
 
 from jsonschema import Draft202012Validator, FormatChecker
 
-from .registry import PROJECT_A_GRADE_SCHEMA_V1, SCHEMA_FILES, schema_path
+from .registry import PROJECT_A_GRADE_SCHEMA_V1, PROJECT_A_GRADE_SCHEMA_V2, SCHEMA_FILES, schema_path
 
 MAX_DOCUMENT_BYTES = 262_144
 MAX_CANONICAL_SIGNIFICANT_DIGITS = 64
@@ -22,7 +22,7 @@ MAX_CANONICAL_NUMBER_CHARS = 2_048
 _SENSITIVE_KEYS = {"api_key", "apikey", "password", "secret", "token", "private_key"}
 
 
-@dataclass(frozen=True)
+@dataclass
 class ContractError(ValueError):
     code: str
     message: str
@@ -168,7 +168,7 @@ def validate_contract(contract: str, document: dict) -> dict:
     # The current runtime validates only the Project A Grade contract. The
     # Session-2/3 wire / analysis-request / verdict / thesis contracts and their
     # legacy SNR/wire semantic validators were retired in the 5B-R5 ontology retirement.
-    if contract != PROJECT_A_GRADE_SCHEMA_V1:
+    if contract not in {PROJECT_A_GRADE_SCHEMA_V1, PROJECT_A_GRADE_SCHEMA_V2}:
         raise ContractError("unsupported_contract", contract)
     return document
 

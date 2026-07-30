@@ -53,6 +53,7 @@ def _recorded_result(job: dict, *, baseline: bool) -> dict:
     outcome = OUTCOMES["baseline_outcome"] if baseline else OUTCOMES["e1_outcome"]
     return {
         "stage": job["stage"], "grade": outcome.get("grade", "B"),
+        "expected_direction": "SHORT", "setup_hypothesis": "REJECTION",
         "entry_gate": outcome["entry_gate"],
         "entry_decision": outcome.get("entry_decision", "WAIT"),
         "analysis_status": "COMPLETE", "evidence_freshness": "FRESH",

@@ -39,9 +39,113 @@ from .provider import (
     OpenAIProviderConfig,
     OpenAIResponsesProvider,
     ProviderFailure,
+    ProviderResponse,
     request_manifest_sha256,
 )
 from .store import AnalysisStore, CapturedEvidence
+
+
+def _contains_routing_flag(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(_contains_routing_flag(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_routing_flag(item) for item in value)
+    return isinstance(value, str) and value.upper() in {"CONFLICT", "INVALID", "AMBIGUOUS", "EVIDENCE_INVALID"}
+
+
+def _completed_read_fields(evidence: CapturedEvidence, request_id: str) -> dict[str, Any] | None:
+    reads = evidence.structured_evidence.get("structured_read_results", [])
+    for item in reads:
+        if item.get("request_id") == request_id and item.get("status") == "COMPLETED":
+            fields = item.get("fields")
+            return fields if isinstance(fields, dict) else {}
+    return None
+
+
+def _value_at_timeframe(fields: dict[str, Any], field: str, timeframe: str) -> Any:
+    value = fields.get(field)
+    return value.get(timeframe) if isinstance(value, dict) else value
+
+
+def _has_structured_overlap_conflict(evidence: CapturedEvidence) -> bool:
+    """Compare the exact 5m overlap without making 9222 a runtime dependency.
+
+    An unavailable supplemental read has no vote. When both independent sources
+    completed, every overlapping closed-bar value must agree exactly; otherwise
+    the evidence remains preserved and the bounded Sol review adjudicates it.
+    """
+    comparisons = (
+        (
+            "read_9333_xau_closed_ohlc_5m",
+            "read_9222_xau_closed_ohlc_1m_5m",
+            ("open", "high", "low", "close", "source_bar_time", "confirmed"),
+        ),
+        (
+            "read_9333_xau_macd_5m",
+            "read_9222_xau_macd_1m_5m",
+            (
+                "macd", "signal", "histogram", "previous_histogram",
+                "source_bar_time", "confirmed",
+            ),
+        ),
+    )
+    for authority_id, supplemental_id, field_names in comparisons:
+        authority = _completed_read_fields(evidence, authority_id)
+        supplemental = _completed_read_fields(evidence, supplemental_id)
+        if authority is None or supplemental is None:
+            continue
+        for field in field_names:
+            left = _value_at_timeframe(authority, field, "5m")
+            right = _value_at_timeframe(supplemental, field, "5m")
+            if left is None or right is None or left != right:
+                return True
+    return False
+
+
+def _primary_route(job: dict) -> str:
+    if job["stage"] == "LIQ_BASELINE":
+        return "SOL"
+    if job["stage"] == "E1_DELTA":
+        return "TERRA"
+    raise ProviderFailure("ROUTE_INVALID", "unsupported analysis stage")
+
+
+def _model_for(provider: Any, routed_job: dict) -> str:
+    selector = getattr(provider, "model_for", None)
+    return selector(routed_job) if callable(selector) else provider.model
+
+
+def _routed_job(job: dict, *, route: str, role: str, review_reason: str | None = None,
+                primary_candidate: dict | None = None) -> dict:
+    return {**job, "route": route, "routing_role": role, "reasoning_effort": "medium",
+            "review_reason": review_reason, "primary_candidate": primary_candidate}
+
+
+def _response_from_candidate(candidate: dict) -> ProviderResponse:
+    return ProviderResponse(
+        grade=candidate["grade"],
+        response_id=candidate["response_id"],
+        provider_request_id=candidate["provider_request_id"],
+        client_request_id=candidate["client_request_id"],
+        model=candidate["model"],
+        raw_response_sha256=candidate["raw_response_sha256"],
+    )
+
+
+def _review_reason(job: dict, evidence: CapturedEvidence, primary_grade: dict) -> str | None:
+    if job["stage"] != "E1_DELTA":
+        return None
+    if (
+        _contains_routing_flag(evidence.manifest)
+        or _contains_routing_flag(evidence.structured_evidence)
+        or _has_structured_overlap_conflict(evidence)
+    ):
+        return "EVIDENCE_CONFLICT_OR_INVALID"
+    latest = job.get("request_context", {}).get("story_memory", {}).get("latest_materialised_state")
+    prior = (latest or {}).get("latest_grade", {}).get("expected_direction")
+    if prior in {"LONG", "SHORT"} and primary_grade.get("expected_direction") != prior:
+        return "DIRECTION_REVERSAL"
+    return None
 
 
 class EvidenceCapture(Protocol):
@@ -406,22 +510,90 @@ class AnalysisWorker:
                     "processed": 0, "status": "TECHNICAL_FAILURE",
                     "failure_code": "CAPTURE_INTEGRITY_FAILURE"}
         try:
-            manifest_sha = request_manifest_sha256(job, evidence, self.provider.model)
+            primary = _routed_job(job, route=_primary_route(job), role="PRIMARY")
+            primary_model = _model_for(self.provider, primary)
+            manifest_sha = request_manifest_sha256(primary, evidence, primary_model, "medium")
             if self.approved_request_sha256 is not None and manifest_sha != self.approved_request_sha256:
                 raise ProviderFailure(
                     "APPROVAL_IDENTITY_MISMATCH",
                     "captured request no longer matches the Jones-approved request SHA-256",
                 )
             client_request_id = "pa-client-" + job["analysis_id"].split("_", 1)[1]
-            self.store.begin_provider_attempt(
-                job, model=self.provider.model, request_manifest_sha256=manifest_sha,
-                client_request_id=client_request_id, at=self.clock(),
-            )
-            idempotency_key = "project-a-" + job["analysis_id"]
-            response = self.provider.invoke(
-                job=job, evidence=evidence, client_request_id=client_request_id,
-                idempotency_key=idempotency_key,
-            )
+            idempotency_key = "project-a-" + job["analysis_id"] + "-primary"
+            candidate = self.store.routing_candidate(job["job_id"], 1)
+            if candidate is None:
+                self.store.begin_provider_attempt(
+                    job, model=primary_model, request_manifest_sha256=manifest_sha,
+                    client_request_id=client_request_id, at=self.clock(),
+                    idempotency_key=idempotency_key,
+                )
+                response = self.provider.invoke(
+                    job=primary, evidence=evidence, client_request_id=client_request_id,
+                    idempotency_key=idempotency_key,
+                )
+                self.store.record_routing_candidate(
+                    job=job, attempt_number=1, role="PRIMARY", route=primary["route"],
+                    model=response.model, reasoning_effort="medium",
+                    request_manifest_sha256=manifest_sha,
+                    client_request_id=client_request_id,
+                    idempotency_key=idempotency_key, response=response, at=self.clock(),
+                )
+            else:
+                if (
+                    candidate["route"] != primary["route"]
+                    or candidate["request_manifest_sha256"] != manifest_sha
+                ):
+                    raise ProviderFailure(
+                        "ROUTE_IDENTITY_CONFLICT",
+                        "durable primary route does not match the current request",
+                    )
+                response = _response_from_candidate(candidate)
+            reason = _review_reason(job, evidence, response.grade)
+            if reason is not None:
+                review = _routed_job(
+                    job, route="SOL_REVIEW", role="SOL_REVIEW",
+                    review_reason=reason, primary_candidate=response.grade,
+                )
+                review_model = _model_for(self.provider, review)
+                review_sha = request_manifest_sha256(review, evidence, review_model, "medium")
+                review_client_id = client_request_id + "-sol-review"
+                idempotency_key = (
+                    "project-a-" + job["analysis_id"] + "-sol-review"
+                )
+                candidate = self.store.routing_candidate(job["job_id"], 2)
+                if candidate is None:
+                    self.store.begin_provider_attempt(
+                        job, model=review_model,
+                        request_manifest_sha256=review_sha,
+                        client_request_id=review_client_id, at=self.clock(),
+                        idempotency_key=idempotency_key,
+                    )
+                    response = self.provider.invoke(
+                        job=review, evidence=evidence,
+                        client_request_id=review_client_id,
+                        idempotency_key=idempotency_key,
+                    )
+                    self.store.record_routing_candidate(
+                        job=job, attempt_number=2, role="SOL_REVIEW",
+                        route="SOL_REVIEW", model=response.model,
+                        reasoning_effort="medium",
+                        request_manifest_sha256=review_sha,
+                        client_request_id=review_client_id,
+                        idempotency_key=idempotency_key, response=response,
+                        at=self.clock(), review_reason=reason,
+                    )
+                else:
+                    if (
+                        candidate["route"] != "SOL_REVIEW"
+                        or candidate["review_reason"] != reason
+                        or candidate["request_manifest_sha256"] != review_sha
+                    ):
+                        raise ProviderFailure(
+                            "ROUTE_IDENTITY_CONFLICT",
+                            "durable Sol review does not match the current request",
+                        )
+                    response = _response_from_candidate(candidate)
+                manifest_sha = review_sha
             if self.after_provider_hook:
                 self.after_provider_hook()
             self.store.complete(
@@ -431,7 +603,7 @@ class AnalysisWorker:
                 provider_request_id=response.provider_request_id,
                 raw_response_sha256=response.raw_response_sha256,
                 request_manifest_sha256=manifest_sha,
-                at=self.clock(),
+                at=self.clock(), idempotency_key=idempotency_key,
             )
             return {"ok": True, "provider_enabled": True, "captured": captures,
                     "processed": 1, "status": "COMPLETED", "analysis_id": job["analysis_id"]}

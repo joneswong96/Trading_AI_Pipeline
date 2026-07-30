@@ -9,10 +9,12 @@ from __future__ import annotations
 from pathlib import Path
 
 PROJECT_A_GRADE_SCHEMA_V1 = "PROJECT_A_GRADE_SCHEMA_V1"
+PROJECT_A_GRADE_SCHEMA_V2 = "PROJECT_A_GRADE_SCHEMA_V2"
 
 SCHEMA_DIR = Path(__file__).with_name("schemas")
 SCHEMA_FILES = {
     PROJECT_A_GRADE_SCHEMA_V1: SCHEMA_DIR / "project_a_grade_schema_v1.json",
+    PROJECT_A_GRADE_SCHEMA_V2: SCHEMA_DIR / "project_a_grade_schema_v2.json",
 }
 
 

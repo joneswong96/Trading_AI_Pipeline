@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from project_a.case_database import ACTIVE_CASE_DATABASE, require_case_database
 from project_a.runtime import enforce_python_floor
 
-from .provider import request_manifest_sha256
+from .provider import OpenAIProviderConfig, request_manifest_sha256
 from .store import (
     AnalysisStore, OWNER_CAPTURE_RECOVERY_CONFIRMATION, OWNER_FINAL_CAPTURE_DIAGNOSTIC_CONFIRMATION,
     OWNER_REPEAT_CAPTURE_RECOVERY_CONFIRMATION,
@@ -64,15 +64,26 @@ def main(argv=None) -> int:
     elif args.command == "audit":
         value = store.audit(limit=args.limit)
     elif args.command == "request-manifest":
-        model = os.getenv("PROJECT_A_OPENAI_MODEL", "").strip()
-        if not model:
-            raise SystemExit("PROJECT_A_OPENAI_MODEL is required")
         job, evidence = store.load_job_bundle(args.job_id)
+        route = "SOL" if job["stage"] == "LIQ_BASELINE" else "TERRA"
+        model = (
+            OpenAIProviderConfig.SOL_MODEL
+            if route == "SOL" else OpenAIProviderConfig.TERRA_MODEL
+        )
+        routed_job = {
+            **job, "route": route, "routing_role": "PRIMARY",
+            "reasoning_effort": "medium", "review_reason": None,
+            "primary_candidate": None,
+        }
         value = {
             "job_id": args.job_id,
             "analysis_id": job["analysis_id"],
             "model": model,
-            "request_manifest_sha256": request_manifest_sha256(job, evidence, model),
+            "route": route,
+            "reasoning_effort": "medium",
+            "request_manifest_sha256": request_manifest_sha256(
+                routed_job, evidence, model, "medium"
+            ),
             "stage": job["stage"],
             "e1_count": job["e1_count"],
             "image_count": len(evidence.images),

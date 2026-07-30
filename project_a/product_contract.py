@@ -83,6 +83,10 @@ def validate_trajectory(trajectory: Mapping[str, object]) -> None:
 def validate_analysis_result(result: Mapping[str, object]) -> None:
     """Enforce product semantics after structural JSON-schema validation."""
     stage = result.get("stage")
+    if result.get("expected_direction") not in {"LONG", "SHORT"}:
+        raise ValueError("expected_direction must be LONG or SHORT")
+    if result.get("setup_hypothesis", "MIXED") not in {"REJECTION", "BREAKOUT_CONTINUATION", "MIXED"}:
+        raise ValueError("setup_hypothesis is invalid")
     decision = result.get("entry_decision")
     status = result.get("analysis_status")
     if decision not in ENTRY_DECISIONS:
