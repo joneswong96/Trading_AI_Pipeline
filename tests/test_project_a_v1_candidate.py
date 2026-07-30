@@ -4,6 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 from project_a_v1_candidate.analysis import e1_increment, full_baseline, telegram_estimate
 from project_a_v1_candidate.dual_evidence import overlapping_field_report, validate_bundle
+from project_a_v1_candidate.simulation import render_simulation
 
 def bundle():
     return json.loads((Path(__file__).parents[1] / "fixtures/project_a/dual_evidence_v1.json").read_text())
@@ -36,3 +37,11 @@ class CandidateVerticalSliceTests(unittest.TestCase):
         invalid = bundle()
         invalid["mcp_9222"]["targets"][0]["fields"]["last_price"] = "3400.49"
         self.assertEqual(overlapping_field_report(invalid)[0]["status"], "CONFLICT")
+
+    def test_baseline_simulation_is_nonpersistent_and_marks_fixture_gaps(self):
+        event = json.loads((Path(__file__).parents[1] / "fixtures/project_a/section2_producer_events_v1.json").read_text())["events"][0]
+        result = render_simulation(bundle(), event)
+        self.assertTrue(result["simulation"])
+        self.assertEqual(result["full_baseline"]["product_decision"], "WATCH — ENTRY NOT YET PERMITTED")
+        self.assertIn("WAITING FOR E1", result["telegram_preview"])
+        self.assertTrue(any(item["status"] == "UNAVAILABLE" for item in result["unavailable"]))
