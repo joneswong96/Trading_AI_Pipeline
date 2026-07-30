@@ -16,7 +16,10 @@ from project_a_capture_service.plans import plan_for_stage
 def test_current_authority_document_and_config_define_one_read_only_topology():
     document = (ROOT / "docs/project_a/CURRENT_AUTHORITY.md").read_text(encoding="utf-8")
     config = load_current_authority_configuration(ROOT / "config/project_a.yaml")
-    assert "PARTIALLY IMPLEMENTED / NOT OPERATING" in document
+    assert "V1 SOURCE COMPLETE / CONTROLLED-SHADOW" in document
+    assert "CORE RUNTIME DEPLOYED / LIVE AI ACTIVATION PENDING" in document
+    assert "natural-market acceptance" in document
+    assert "explicitly not" in document
     assert config["project_a"]["topology"]["capture_service"]["port"] == 8765
     assert config["project_a"]["topology"]["primary_cdp_port"] == 9333
     assert config["project_a"]["topology"]["acceptance_only_cdp_port"] == 4999

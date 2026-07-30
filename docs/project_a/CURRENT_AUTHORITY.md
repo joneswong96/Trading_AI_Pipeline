@@ -1,6 +1,7 @@
 # Current Project A authority and topology
 
-Status: **CURRENT AUTHORITY / PARTIALLY IMPLEMENTED / NOT OPERATING**.
+Status: **CURRENT AUTHORITY / V1 SOURCE COMPLETE / CONTROLLED-SHADOW
+VALIDATED / CORE RUNTIME DEPLOYED / LIVE AI ACTIVATION PENDING**.
 This document supersedes every unlabelled legacy M0 and Session 0–5 planning
 statement for active Project A.
 
@@ -8,8 +9,9 @@ Owner decisions made on 2026-07-30 supersede conflicting product semantics in
 older Case documents. Their exact record is
 [`OWNER_DECISIONS_2026_07_30.md`](OWNER_DECISIONS_2026_07_30.md), and the
 controlled delivery sequence is
-[`IMPLEMENTATION_PLAN_V1_1.md`](IMPLEMENTATION_PLAN_V1_1.md). Current runtime
-status remains unchanged until each step is integrated and proven.
+[`IMPLEMENTATION_PLAN_V1_1.md`](IMPLEMENTATION_PLAN_V1_1.md). The final
+implementation and deployment evidence is recorded in
+[`RELEASE_EVIDENCE_2026_07_30.md`](RELEASE_EVIDENCE_2026_07_30.md).
 
 ## Product and authority
 
@@ -34,7 +36,8 @@ without impersonating a Jones close decision. These rules now exist in the
 pure policy layer and the tested Case V2 database/store implementation.
 Case V2 uses an additive, append-only supersession ledger and fail-closed
 managed V1-to-V2 migration. This is source and isolated-test evidence only:
-the production Case database has not been migrated or started.
+the production Case database is migrated, backed up, and in use by the
+loopback-only Shadow runtime.
 
 The approved future analysis routing is Sol for full Baseline, Terra for normal
 incremental E1 analysis, and one bounded Sol re-review for direction reversal,
@@ -43,14 +46,15 @@ independent structure-stop, 1R, 24-hour hypothetical outcome. Confidence must
 be labelled as an uncalibrated AI estimate.
 
 The deterministic Baseline/E1 routing gate and Grade V2 output contract are
-implemented and regression-tested against isolated databases (`915 passed,
-1 skipped`): Baselines select
+implemented and regression-tested (`946 passed, 1 skipped`): Baselines select
 `gpt-5.6-sol`, normal E1s select `gpt-5.6-terra`, and only one Sol review may
 follow a direction reversal or conflicting/invalid evidence. The append-only
 routing ledger records route, model, medium reasoning effort, request SHA, and
 each returned candidate. Returned candidates survive process loss so a restart
-does not repeat a paid provider call. This is not deployed or Operating; no
-live provider request was made by this implementation.
+does not repeat a paid provider call. The worker is deployed with provider
+calls fail-closed because neither `OPENAI_API_KEY` nor
+`PROJECT_A_OPENAI_BILLING_CONFIRMED=1` is configured. No live provider request
+has therefore been made.
 
 The LIQ canonical event and immutable Case facts are the only numeric level
 authority. The TradingView `Liquidity Levels V2` study is required only for
@@ -64,20 +68,21 @@ forbidden; the active capture-plan guard fails closed if they return.
 |---|---|
 | Case path | `project_a/case_contract.py`, `project_a_analysis/store.py`, `project_a_analysis/case_schema.py`, `ingest/project_a/raw_producer_adapter.py`; `project_a_ingress` is an explicit authenticated live composition root, started only by separate Owner authorization |
 | Capture | `project_a_capture_service`, loopback `127.0.0.1:8765`, fixed plan `project_a.capture_plan/1.7` |
-| Browser evidence | Chrome CDP `9333` remains read-only evidence; implemented/tested (not deployed) 9222 is exact-target supplemental structured evidence; `4999` is test/acceptance only |
+| Browser evidence | Chrome CDP `9333` is the authoritative read-only evidence surface; `9222` is deployed as exact-target supplemental structured evidence; `4999` is test/acceptance only |
 | Worker | `python -m project_a_analysis.worker --db <Project A DB>` |
-| Case database | `storage/project_a_case.db` only; current source defines managed Case schema V2 with an additive V1-to-V2 migration, but the production file has not been opened or migrated by this build |
+| Case database | `storage/project_a_case.db` only; managed Case schema V2 is deployed with additive migrations and passed live `quick_check` |
 | Historical database | `storage/project_a.db` is **HISTORICAL / PRE-CASE / READ-ONLY EVIDENCE**. It is not Case V1 authority and must never receive Case schema or Case writes. |
 | Console | `python -m project_a_analysis.console --db <Project A Case DB> <command>`; local read-only operator view |
-| Outputs | A SQLite durable-output gate is implemented and regression-tested on isolated databases (`927 passed, 1 skipped`): validated Baselines and material E1s atomically enqueue independently for Telegram and Notion Call Log V1, with per-destination retry/dead-letter, audited restart recovery, integrity checks, and Jones decision output. Telegram cards say WATCH/material E1, direction-specific uncalibrated AI WIN%, SHADOW, notify-only, and no order. Remote delivery is honestly at-least-once. The explicit long-running dispatcher remains disabled by default and has not been deployed or used with live credentials; MT5, broker, and orders remain out of scope. |
+| Outputs | SQLite durable outputs atomically enqueue independently for Telegram and Notion Call Log V1, with per-destination retry/dead-letter, restart recovery, integrity checks, and Jones decision output. The dispatcher is deployed and enabled; there were no pending live outputs at deployment because the AI provider is not activated. Remote delivery is honestly at-least-once. MT5, broker, and orders remain out of scope. |
 
-Port 8000 (`python -m ingest.webhook_server`) is **quarantined legacy M0**, not
-an active Project A component. It must not be started or used by Project A.
-The replacement Case-only ingress is `python -m project_a_ingress`. Its live
+The legacy `python -m ingest.webhook_server` composition is **quarantined
+legacy M0** and must not be used by Project A. Port 8000 now runs only the
+replacement Case-only ingress, `python -m project_a_ingress`. Its live
 entrypoint reads the current-user `ProjectA/IngressToken` only into the
-in-process application closure and binds only `127.0.0.1:8000`; it is stopped
-unless separately Owner-authorized. Importing `project_a_ingress.app` remains
-inactive-by-default for isolated tests and opens no listener.
+in-process application closure and binds only `127.0.0.1:8000`. Unauthenticated
+alert submission returns `401`, and `/docs` is not exposed. Importing
+`project_a_ingress.app` remains inactive-by-default for isolated tests and
+opens no listener.
 
 Case worker, Console, CLI, and current raw-ingest configuration fail closed if
 pointed at the historical DB. They accept only the exact dedicated production
@@ -92,15 +97,17 @@ are **QUARANTINED / PARKED / NON-AUTHORITATIVE / NOT PART OF ACTIVE PROJECT A**.
 They cannot define Project A startup, databases, analysis, notifications, or
 outputs.
 
-## Maturity and next gate
+## Maturity and remaining activation gate
 
-No Integrated, Validated, Operating, or `VERTICAL_SLICE_PROVEN` claim is valid.
-Case V2 persistence is implemented and regression-tested against isolated
-temporary databases, including the exact 600-second boundary, non-resetting
-retouches, supersession, E1 exclusion, restart/idempotence, migration rollback,
-and partial-schema rejection. Gate 3 controlled 9222 structured evidence is
-implemented and focused-tested, not deployed or Operating. It uses a versioned
-exact registry and only `Runtime.evaluate` on a single exact
+`VERTICAL_SLICE_PROVEN` is valid only for the controlled, provider-network-
+disabled canary described in the release evidence. It is explicitly not
+natural-market acceptance and not evidence of a live Sol/Terra API call or
+external Telegram/Notion delivery. Case V2 persistence is implemented,
+deployed, and regression-tested, including the exact 600-second boundary,
+non-resetting retouches, supersession, E1 exclusion, restart/idempotence,
+migration rollback, and partial-schema rejection. Gate 3 exact 9222 structured
+evidence is deployed. It uses a versioned exact registry and only
+`Runtime.evaluate` on a single exact
 `/devtools/page/<target_id>` socket per saved layout. Vendor provenance is
 `tradingview-mcp@1.0.0`, commit `4795784a19dd64ff4e2649d2499a536b01bd2d68`;
 Project A hardens that vendored bridge by forbidding first-fuzzy-target behavior.
@@ -121,17 +128,18 @@ mutation, capture plan `project_a.capture_plan/1.7`, registry
 `5a6ce527293aed4e8a7f258df97260c2ce059d46feabc5c570e327f63467e87d`.
 The manifest is stored under
 `storage/project_a_mcp_evidence/preflight/preflight_5a6ce527293aed4e8a7f258df97260c2ce059d46feabc5c570e327f63467e87d.json`.
-Live provider, Telegram, and Notion runtime activation remain later shadow
-gates and require fresh end-to-end evidence.
-
-The future dedicated-DB initialization procedure is plan-only in
-[`CASE_V1_DATABASE_INITIALIZATION_PLAN.md`](CASE_V1_DATABASE_INITIALIZATION_PLAN.md).
+The only remaining activation gate is owner-supplied OpenAI API credentials
+and explicit billing confirmation. Once present, a natural-market Baseline,
+material E1, external Telegram/Notion delivery, and 24-hour outcome lifecycle
+must be observed and appended as operating evidence. This is an activation
+check, not unfinished V1 source work.
 
 ## Hypothetical 1R outcome service
 
-The durable 1R core and its read-only collector are implemented and focused
-tested on isolated databases (`160 passed` across outcome, capture, credential,
-and analysis-worker suites), but are not yet deployed or Operating.
+The durable 1R core and its read-only collector are implemented, deployed, and
+focused-tested (`160 passed` across outcome, capture, credential, and
+analysis-worker suites). The worker is enabled and idle until a material
+executable E1 creates an open candidate.
 
 Each material executable E1 independently locks the confirmed Renko E1 5s
 close. A LONG uses the latest confirmed swing low below entry and a SHORT uses
