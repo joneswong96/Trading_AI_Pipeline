@@ -21,6 +21,10 @@ from project_a.product_contract import (
     TRAJECTORY_FIELDS, trajectory_template, validate_analysis_result, with_result_availability,
 )
 from project_a.failure_detail import safe_failure_json
+from project_a.durable_outputs import (
+    ensure_schema as ensure_durable_output_schema,
+    enqueue_jones_decision, enqueue_result,
+)
 
 from .capability import degraded_evidence_gate, evidence_capabilities
 from .case_schema import ensure_case_schema
@@ -1073,6 +1077,7 @@ class AnalysisStore:
             ensure_runtime_attestation_schema(conn)
             ensure_routing_ledger_schema(conn)
             ensure_case_schema(conn, applied)
+            ensure_durable_output_schema(conn)
         finally:
             conn.close()
 
@@ -1752,6 +1757,16 @@ class AnalysisStore:
                     (job["story_id"], job["analysis_id"], job["e1_count"], canonical_json(big_picture),
                      baseline, job["analysis_id"], effective_grade_json, at_text),
                 )
+                case = conn.execute(
+                    "SELECT c.case_id FROM project_a_cases c JOIN project_a_case_story_map m "
+                    "ON m.case_id=c.case_id WHERE m.story_id=?", (job["story_id"],)
+                ).fetchone()
+                if case is None:
+                    raise RuntimeError("materialised result has no durable Case mapping")
+                enqueue_result(
+                    conn, case_id=case["case_id"], story_id=job["story_id"],
+                    analysis_id=job["analysis_id"], grade=effective_grade, at=at_text,
+                )
             conn.execute(
                 "INSERT INTO project_a_analysis_job_status_history(job_id,status,recorded_at,worker_id) "
                 "VALUES (?,'COMPLETED',?,?)", (job["job_id"], at_text, "PROJECT_A_ANALYSIS_WORKER"),
@@ -1840,6 +1855,9 @@ class AnalysisStore:
                             document={"decision": decision, "story_id": story_id})
             _audit(conn, at=at_text, action="STORY_CLOSED_BY_JONES", story_id=story_id,
                    document={"decision": decision, "actor": "JONES"})
+            latest_grade = json.loads(previous["latest_grade_json"]) if previous and previous["latest_grade_json"] else None
+            enqueue_jones_decision(conn, case_id=case["case_id"], story_id=story_id,
+                                   decision=decision, grade=latest_grade, at=at_text)
 
     def heartbeat(self, *, worker_id: str, provider_enabled: bool, at: datetime,
                   error_code: str | None = None, loaded_revision: str = "UNKNOWN",

@@ -69,7 +69,7 @@ forbidden; the active capture-plan guard fails closed if they return.
 | Case database | `storage/project_a_case.db` only; current source defines managed Case schema V2 with an additive V1-to-V2 migration, but the production file has not been opened or migrated by this build |
 | Historical database | `storage/project_a.db` is **HISTORICAL / PRE-CASE / READ-ONLY EVIDENCE**. It is not Case V1 authority and must never receive Case schema or Case writes. |
 | Console | `python -m project_a_analysis.console --db <Project A Case DB> <command>`; local read-only operator view |
-| Outputs | Provider, Telegram, and Notion runtime output are currently disabled pending V1.1 integration; MT5, broker, and orders remain out of scope |
+| Outputs | A SQLite durable-output gate is implemented and regression-tested on isolated databases (`927 passed, 1 skipped`): validated Baselines and material E1s atomically enqueue independently for Telegram and Notion Call Log V1, with per-destination retry/dead-letter, audited restart recovery, integrity checks, and Jones decision output. Telegram cards say WATCH/material E1, direction-specific uncalibrated AI WIN%, SHADOW, notify-only, and no order. Remote delivery is honestly at-least-once. The explicit long-running dispatcher remains disabled by default and has not been deployed or used with live credentials; MT5, broker, and orders remain out of scope. |
 
 Port 8000 (`python -m ingest.webhook_server`) is **quarantined legacy M0**, not
 an active Project A component. It must not be started or used by Project A.
