@@ -5,6 +5,7 @@ from pathlib import Path
 from project_a_v1_candidate.analysis import e1_increment, full_baseline, telegram_estimate
 from project_a_v1_candidate.dual_evidence import overlapping_field_report, validate_bundle
 from project_a_v1_candidate.simulation import render_simulation
+from project_a_v1_candidate.review_contract import DEFECT_TRACE, assess_baseline
 
 def bundle():
     return json.loads((Path(__file__).parents[1] / "fixtures/project_a/dual_evidence_v1.json").read_text())
@@ -45,3 +46,10 @@ class CandidateVerticalSliceTests(unittest.TestCase):
         self.assertEqual(result["full_baseline"]["product_decision"], "WATCH — ENTRY NOT YET PERMITTED")
         self.assertIn("WAITING FOR E1", result["telegram_preview"])
         self.assertTrue(any(item["status"] == "UNAVAILABLE" for item in result["unavailable"]))
+
+    def test_evidence_incomplete_is_not_silently_watch(self):
+        assessment = assess_baseline(identity_coherent=False, pixels_safe=False, mcp_complete=False,
+                                     required_fields_complete=False, conflicts=False)
+        self.assertEqual(assessment["setup_recommendation"], "INSUFFICIENT EVIDENCE")
+        self.assertEqual(assessment["entry_permission"], "NOT_PERMITTED")
+        self.assertEqual(len(DEFECT_TRACE), 20)
