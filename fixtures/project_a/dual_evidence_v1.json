@@ -1,7 +1,11 @@
 {
-  "schema": "project_a.dual_evidence/1.0",
+  "schema": "project_a.dual_evidence/1.1",
   "case": {"case_id": "case_fixture_v1", "canonical_event_id": "fixture-liq-touch-1", "liq": {"source_bar_time": "2026-07-20T01:02:00Z", "market_price": "3400.50", "confirmed_5m_atr14": "4.00"}},
   "capture": {"capture_id": "capture_fixture_v1", "started_at": "2026-07-20T01:02:05Z"},
-  "fixed_9333": {"case_id": "case_fixture_v1", "capture_id": "capture_fixture_v1", "field_status": "PRESENT", "source_port": 9333, "screenshots": ["five fixed views"], "fields": {"xau_5m_bid": "3400.48", "xau_5m_ask": "3400.52", "macd_5m": "-0.12"}},
-  "mcp_9222": {"case_id": "case_fixture_v1", "capture_id": "capture_fixture_v1", "field_status": "PRESENT", "source_port": 9222, "target": {"target_id": "fixture-dxy-target", "layout_id": "fixture-dxy-layout", "symbol": "DXY", "feed": "TVC", "timeframe": "1m", "chart_type": "standard_candles", "role": "dxy_1m"}, "fields": {"current": "101.20", "close": "101.10", "source_bar_time": "2026-07-20T01:02:00Z", "confirmed": true}}
+  "fixed_9333": {"case_id": "case_fixture_v1", "capture_id": "capture_fixture_v1", "field_status": "PRESENT", "source_port": 9333, "screenshots": ["five fixed views"], "fields": {"xau_5m_last_price": "3400.50", "xau_5m_bid": "3400.48", "xau_5m_ask": "3400.52", "macd_5m": "-0.12"}},
+  "mcp_9222": {"case_id": "case_fixture_v1", "capture_id": "capture_fixture_v1", "field_status": "PRESENT", "source_port": 9222, "targets": [
+    {"target_id": "fixture-xau-5m", "layout_id": "fixture-xau-layout", "symbol": "XAUUSD", "feed": "ICMARKETS", "timeframe": "5m", "chart_type": "standard_candles", "role": "xau_5m", "field_status": "PRESENT", "fields": {"last_price": "3400.50", "bid": "3400.48", "ask": "3400.52", "open": "3400.10", "high": "3401.00", "low": "3399.90", "close": "3400.50", "source_bar_time": "2026-07-20T01:02:00Z", "confirmed": true, "macd_line": "-0.12", "macd_signal": "-0.10", "macd_histogram": "-0.02"}},
+    {"target_id": "fixture-dxy-15m", "layout_id": "fixture-dxy-layout", "symbol": "DXY", "feed": "TVC", "timeframe": "15m", "chart_type": "standard_candles", "role": "dxy_15m", "field_status": "PRESENT", "fields": {"last_price": "101.20", "open": "101.00", "high": "101.30", "low": "100.90", "close": "101.10", "source_bar_time": "2026-07-20T01:00:00Z", "confirmed": true, "macd_line": null}},
+    {"target_id": "fixture-xau-5s", "layout_id": "fixture-renko-layout", "symbol": "XAUUSD", "feed": "ICMARKETS", "timeframe": "5s", "chart_type": "standard_candles", "role": "xau_5s", "field_status": "PARTIAL", "fields": {"last_price": "3400.50", "source_bar_time": "2026-07-20T01:02:00Z", "confirmed": true, "study_values": null}}
+  ]}
 }

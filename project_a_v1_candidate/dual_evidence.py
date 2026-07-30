@@ -2,8 +2,9 @@
 from __future__ import annotations
 from collections.abc import Mapping
 
-SCHEMA = "project_a.dual_evidence/1.0"
+SCHEMA = "project_a.dual_evidence/1.1"
 FORBIDDEN_KEYS = frozenset(("auth", "authorization", "token", "password", "secret", "cookie"))
+BASELINE_ROLES = frozenset(("xau_1m", "xau_5m", "xau_15m", "xau_30m", "xau_4h", "xau_d", "xau_w", "dxy_15m", "xau_5s"))
 
 def _reject_secrets(value: object) -> None:
     if isinstance(value, Mapping):
@@ -33,6 +34,37 @@ def validate_bundle(bundle: Mapping[str, object]) -> None:
             raise ValueError("evidence binding mismatch")
         if source.get("field_status") != "PRESENT":
             raise ValueError("required structured evidence is unavailable")
-    target = mcp.get("target")
-    if not isinstance(target, Mapping) or target.get("role") != "dxy_1m" or target.get("timeframe") != "1m":
-        raise ValueError("MCP source must be explicitly bound to DXY 1m")
+    targets = mcp.get("targets")
+    if not isinstance(targets, list) or not targets:
+        raise ValueError("MCP structured branch needs explicit targets")
+    roles = set()
+    for target in targets:
+        if not isinstance(target, Mapping):
+            raise ValueError("MCP target is invalid")
+        for field in ("target_id", "layout_id", "symbol", "feed", "timeframe", "chart_type", "role", "field_status", "fields"):
+            if field not in target:
+                raise ValueError(f"MCP target missing {field}")
+        if target["role"] in roles:
+            raise ValueError("MCP target roles must be unique")
+        roles.add(target["role"])
+        if target["field_status"] not in ("PRESENT", "PARTIAL", "UNAVAILABLE"):
+            raise ValueError("MCP target field status is invalid")
+    if not {"xau_5m", "dxy_15m", "xau_5s"}.issubset(roles):
+        raise ValueError("MCP branch must include XAU 5m, DXY 15m and XAU 5s")
+
+
+def overlapping_field_report(bundle: Mapping[str, object]) -> list[dict[str, object]]:
+    """Preserve agreement/conflict; never select or average a source value."""
+    validate_bundle(bundle)
+    fixed = bundle["fixed_9333"]
+    fixed_fields = fixed.get("fields", {})
+    report: list[dict[str, object]] = []
+    for target in bundle["mcp_9222"]["targets"]:
+        for field, mcp_value in target["fields"].items():
+            fixed_name = f"{target['role']}_{field}"
+            if fixed_name in fixed_fields:
+                fixed_value = fixed_fields[fixed_name]
+                report.append({"role": target["role"], "field": field,
+                               "fixed_9333": fixed_value, "mcp_9222": mcp_value,
+                               "status": "MATCH" if fixed_value == mcp_value else "CONFLICT"})
+    return report

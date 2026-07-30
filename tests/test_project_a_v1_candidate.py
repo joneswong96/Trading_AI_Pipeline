@@ -3,7 +3,7 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 from project_a_v1_candidate.analysis import e1_increment, full_baseline, telegram_estimate
-from project_a_v1_candidate.dual_evidence import validate_bundle
+from project_a_v1_candidate.dual_evidence import overlapping_field_report, validate_bundle
 
 def bundle():
     return json.loads((Path(__file__).parents[1] / "fixtures/project_a/dual_evidence_v1.json").read_text())
@@ -21,10 +21,18 @@ class CandidateVerticalSliceTests(unittest.TestCase):
 
     def test_wrong_target_or_secret_fails_closed(self):
         invalid = bundle()
-        invalid["mcp_9222"]["target"]["timeframe"] = "5m"
-        with self.assertRaisesRegex(ValueError, "DXY 1m"):
+        invalid["mcp_9222"]["targets"] = invalid["mcp_9222"]["targets"][:1]
+        with self.assertRaisesRegex(ValueError, "DXY 15m"):
             validate_bundle(invalid)
         invalid = bundle()
         invalid["mcp_9222"]["token"] = "do-not-persist"
         with self.assertRaisesRegex(ValueError, "credential"):
             validate_bundle(invalid)
+
+    def test_overlap_is_explicit_and_never_a_fallback(self):
+        report = overlapping_field_report(bundle())
+        self.assertEqual([row["status"] for row in report], ["MATCH", "MATCH", "MATCH"])
+        self.assertEqual(report[0]["field"], "last_price")
+        invalid = bundle()
+        invalid["mcp_9222"]["targets"][0]["fields"]["last_price"] = "3400.49"
+        self.assertEqual(overlapping_field_report(invalid)[0]["status"], "CONFLICT")
