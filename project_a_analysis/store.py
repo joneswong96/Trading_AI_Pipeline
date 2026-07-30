@@ -170,6 +170,8 @@ def _bounded_story_context(conn: sqlite3.Connection, story_id: str) -> dict:
 
 
 def _e1_delta_evidence_request(conn: sqlite3.Connection, story_id: str) -> dict[str, Any]:
+    from project_a_capture_service.plans import E1_READ_IDS, E1_SCREENSHOT_IDS
+
     row = conn.execute(
         "SELECT request_context_json FROM project_a_analysis_jobs WHERE story_id=? "
         "AND stage='LIQ_BASELINE' ORDER BY requested_at LIMIT 1", (story_id,),
@@ -177,20 +179,17 @@ def _e1_delta_evidence_request(conn: sqlite3.Connection, story_id: str) -> dict[
     if row is None:
         raise RuntimeError("E1 requires a durable LIQ baseline capture request")
     baseline = json.loads(row["request_context_json"])["capture"]["accepted_request"]
-    read_ids = {
-        "read_9333_xau_current", "read_9333_xau_closed_ohlc_5m",
-        "read_9333_xau_macd_5m", "read_9333_renko_5s",
-        "read_9333_xau_5s_price_action",
-    }
-    screenshot_ids = {"screenshot_9333_xau_intraday", "screenshot_9333_renko"}
-    reads = [item for item in baseline.get("structured_reads", []) if item.get("request_id") in read_ids]
+    reads = [
+        item for item in baseline.get("structured_reads", [])
+        if item.get("request_id") in E1_READ_IDS
+    ]
     screenshots = [
         item for item in baseline.get("screenshot_requests", [])
-        if item.get("request_id") in screenshot_ids
+        if item.get("request_id") in E1_SCREENSHOT_IDS
     ]
-    if {item.get("request_id") for item in reads} != read_ids:
+    if {item.get("request_id") for item in reads} != E1_READ_IDS:
         raise RuntimeError("baseline request cannot provide the bounded E1 read set")
-    if {item.get("request_id") for item in screenshots} != screenshot_ids:
+    if {item.get("request_id") for item in screenshots} != E1_SCREENSHOT_IDS:
         raise RuntimeError("baseline request cannot provide the bounded E1 screenshot set")
     return {
         "schema_version": "project_a.e1_delta_capture/1.0",
@@ -814,8 +813,39 @@ def _validate_capture_results(evidence: CapturedEvidence, capture_request: dict,
             and not target.startswith("UNBOUND_REQUIRES_PREFLIGHT:")
         )
 
-    if set(evidence.structured_evidence) != {"structured_read_results", "screenshot_results"}:
+    top_level = set(evidence.structured_evidence)
+    if top_level not in (
+        {"structured_read_results", "screenshot_results"},
+        {
+            "structured_read_results", "screenshot_results",
+            "supplemental_9222_provenance",
+        },
+    ):
         raise ValueError("structured evidence contains unrequested top-level fields")
+    provenance = evidence.structured_evidence.get("supplemental_9222_provenance")
+    if provenance is not None:
+        expected_provenance_fields = {
+            "registry_version", "script_id", "script_version", "script_sha256",
+            "vendor_package", "vendor_commit", "vendor_usage", "observed_at",
+            "bindings",
+        }
+        if (
+            not isinstance(provenance, dict)
+            or set(provenance) != expected_provenance_fields
+            or provenance.get("registry_version") != "project_a.9222_registry/1.1"
+            or provenance.get("script_id") != "tradingview_read_state"
+            or provenance.get("script_version") != "1.1"
+            or not isinstance(provenance.get("script_sha256"), str)
+            or len(provenance["script_sha256"]) != 64
+            or provenance.get("vendor_package") != "tradingview-mcp@1.0.0"
+            or provenance.get("vendor_commit") != "4795784a19dd64ff4e2649d2499a536b01bd2d68"
+            or provenance.get("vendor_usage") != "CONCEPTUAL_REFERENCE_NOT_RUNTIME_DEPENDENCY"
+            or not isinstance(provenance.get("bindings"), list)
+        ):
+            raise ValueError("supplemental 9222 provenance is invalid")
+        _parse_capture_time(
+            provenance.get("observed_at"), "supplemental_9222_provenance.observed_at"
+        )
     captured_at = _parse_capture_time(evidence.manifest["captured_at"], "captured_at")
     age = at.astimezone(timezone.utc) - captured_at
     if not timedelta(seconds=-5) <= age <= timedelta(minutes=5):

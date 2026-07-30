@@ -16,6 +16,7 @@ from project_a.runtime import enforce_python_floor
 
 from .audit import AuditStore
 from .capture import CaptureEngine
+from .cdp9222 import Exact9222Adapter
 from .local_identity import attest_capture_listener
 from .schemas import CAPTURE_INPUT_SCHEMA, CAPTURE_OUTPUT_SCHEMA, TOOL_NAME
 from .service import ServiceConfig, create_app
@@ -92,6 +93,7 @@ def main(argv=None) -> int:
             value = CaptureEngine(
                 artifact_root=config.artifact_root,
                 audit_store=AuditStore(config.database_path),
+                supplemental_9222=Exact9222Adapter(),
             ).preflight()
         elif args.command == "audit":
             value = AuditStore(config.database_path).audit(limit=args.limit)

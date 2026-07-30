@@ -353,6 +353,10 @@ SOURCE_AUTHORITY = {
     "xau_htf": (9333, "pNqcbOmu", "XAUUSD", "ICMARKETS", ("4H", "D", "W"), ("volume_candles", "volume_candles", "volume_candles")),
     "dxy_15m": (9333, "n9qjfufV", "DXY", "TVC", ("15m",), ("standard_candles",)),
     "dxy_1m": (9222, "ocVwlz2C", "DXY", "TVC", ("1m",), ("standard_candles",)),
+    "xau_9222_intraday": (9222, "cpPWuLlN", "XAUUSD", "ICMARKETS", ("1m", "5m"), ("volume_candles", "volume_candles")),
+    "xau_9222_mid": (9222, "avpCVaw2", "XAUUSD", "ICMARKETS", ("15m", "30m"), ("volume_candles", "volume_candles")),
+    "xau_9222_htf": (9222, "X8AjBAIW", "XAUUSD", "ICMARKETS", ("1H", "4H"), ("standard_candles", "standard_candles")),
+    "xau_9222_15s": (9222, "ocVwlz2C", "XAUUSD", "ICMARKETS", ("15s",), ("volume_candles",)),
     "renko": (9333, "YclFo8Ax", "XAUUSD", "ICMARKETS", ("5s",), ("standard_candles",)),
 }
 
@@ -502,13 +506,29 @@ class Port9222RequestAdapter:
     ) -> tuple[StructuredReadRequest, ...]:
         if level not in FULL_EVIDENCE_CAPTURE_LEVELS:
             return ()
+        # Compatibility fixtures may model the prior supplemental DXY-only plan.
+        # The frozen 1.6 plan always supplies the registry-backed XAU entries.
+        if "xau_9222_intraday" not in sources:
+            dxy = _require_source(sources, "dxy_1m", 9222)
+            return (StructuredReadRequest("read_9222_dxy_1m", dxy, "DXY_SUPPLEMENTAL", ("current", "close", "source_bar_time", "confirmed"), ("1m",), required=False, closed_bars_only=True),)
+        intraday = _require_source(sources, "xau_9222_intraday", 9222)
+        mid = _require_source(sources, "xau_9222_mid", 9222)
+        htf = _require_source(sources, "xau_9222_htf", 9222)
         dxy = _require_source(sources, "dxy_1m", 9222)
+        xau15s = _require_source(sources, "xau_9222_15s", 9222)
         return (
+            StructuredReadRequest("read_9222_xau_closed_ohlc_1m_5m", intraday, "CLOSED_OHLC", ("open", "high", "low", "close", "source_bar_time", "confirmed"), ("1m", "5m"), required=False, closed_bars_only=True),
+            StructuredReadRequest("read_9222_xau_macd_1m_5m", intraday, "STANDARD_MACD", ("macd", "signal", "histogram", "previous_histogram", "source_bar_time", "confirmed"), ("1m", "5m"), required=False, closed_bars_only=True, indicator_parameters=STANDARD_MACD),
+            StructuredReadRequest("read_9222_xau_closed_ohlc_15m_30m", mid, "CLOSED_OHLC", ("open", "high", "low", "close", "source_bar_time", "confirmed"), ("15m", "30m"), required=False, closed_bars_only=True),
+            StructuredReadRequest("read_9222_xau_macd_15m_30m", mid, "STANDARD_MACD", ("macd", "signal", "histogram", "previous_histogram", "source_bar_time", "confirmed"), ("15m", "30m"), required=False, closed_bars_only=True, indicator_parameters=STANDARD_MACD),
+            StructuredReadRequest("read_9222_xau_closed_ohlc_1h_4h", htf, "CLOSED_OHLC", ("open", "high", "low", "close", "source_bar_time", "confirmed"), ("1H", "4H"), required=False, closed_bars_only=True),
+            StructuredReadRequest("read_9222_xau_macd_1h_4h", htf, "STANDARD_MACD", ("macd", "signal", "histogram", "previous_histogram", "source_bar_time", "confirmed"), ("1H", "4H"), required=False, closed_bars_only=True, indicator_parameters=STANDARD_MACD),
             StructuredReadRequest(
                 "read_9222_dxy_1m", dxy, "DXY_SUPPLEMENTAL",
                 ("current", "close", "source_bar_time", "confirmed"), ("1m",),
                 required=False, closed_bars_only=True,
             ),
+            StructuredReadRequest("read_9222_xau_15s_price_action", xau15s, "SHORT_TERM_PRICE_ACTION", ("open", "high", "low", "close", "price_path", "source_bar_time", "confirmed"), ("15s",), required=False, closed_bars_only=True),
         )
 
 

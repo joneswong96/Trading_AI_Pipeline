@@ -281,9 +281,10 @@ def select_targets(plan: CapturePlan, targets: list[Target]) -> dict[str, Target
 def _normalize_timeframe(value: Any) -> str:
     normalized = str(value or "").upper()
     return {
-        "5S": "5s", "1": "1m", "1M": "1m", "5": "5m", "5M": "5m",
+        "5S": "5s", "15S": "15s", "1": "1m", "1M": "1m", "5": "5m", "5M": "5m",
         "15": "15m", "15M": "15m", "30": "30m", "30M": "30m",
-        "240": "4H", "4H": "4H", "1D": "D", "D": "D", "1W": "W", "W": "W",
+        "60": "1H", "1H": "1H", "240": "4H", "4H": "4H",
+        "1D": "D", "D": "D", "1W": "W", "W": "W",
     }.get(normalized, "")
 
 
@@ -358,8 +359,9 @@ def validate_view(view: ViewPlan, target: Target, raw: dict[str, Any], *, now: d
         if not isinstance(current, dict) or not isinstance(closed, dict):
             raise CaptureFailure("SOURCE_STALE", f"{view.layout_id}/{timeframe} bars are incomplete")
         last_at = _epoch(current.get("time"))
-        seconds = {"5s": 5, "1m": 60, "5m": 300, "15m": 900, "30m": 1800,
-                   "4H": 14400, "D": 86400, "W": 604800}[timeframe]
+        seconds = {"5s": 5, "15s": 15, "1m": 60, "5m": 300, "15m": 900,
+                   "30m": 1800, "1H": 3600, "4H": 14400,
+                   "D": 86400, "W": 604800}[timeframe]
         if last_at > now + timedelta(seconds=5):
             raise CaptureFailure("SOURCE_STALE", f"{view.layout_id}/{timeframe} bar is future-dated")
         if (

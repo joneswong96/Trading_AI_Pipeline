@@ -31,6 +31,7 @@ from contracts import canonical_json
 
 from .audit import AuditStore
 from .capture import CaptureEngine
+from .cdp9222 import Exact9222Adapter
 from .cdp import CaptureFailure, ReadOnlyBackend
 from .schemas import (
     CAPTURE_INPUT_SCHEMA,
@@ -176,10 +177,14 @@ class LocalSecurityMiddleware:
 
 
 def create_app(config: ServiceConfig, *, backend: ReadOnlyBackend | None = None,
+               supplemental_9222: Exact9222Adapter | None = None,
                clock: Callable[[], datetime] | None = None) -> Starlette:
     audit = AuditStore(config.database_path)
+    if backend is None and supplemental_9222 is None:
+        supplemental_9222 = Exact9222Adapter()
     engine = CaptureEngine(
-        artifact_root=config.artifact_root, audit_store=audit, backend=backend, clock=clock,
+        artifact_root=config.artifact_root, audit_store=audit, backend=backend,
+        supplemental_9222=supplemental_9222, clock=clock,
     )
     server = Server(
         "project-a-read-only-capture", version="1.0",
@@ -193,7 +198,10 @@ def create_app(config: ServiceConfig, *, backend: ReadOnlyBackend | None = None,
         return [types.Tool(
             name=TOOL_NAME,
             title="Project A fixed read-only capture",
-            description="Capture the frozen LIQ baseline or E1 delta plan from approved 9333 tabs.",
+            description=(
+                "Capture the frozen LIQ baseline or E1 delta plan from approved "
+                "9333 tabs plus exact, read-only supplemental 9222 layouts."
+            ),
             inputSchema=CAPTURE_INPUT_SCHEMA,
             outputSchema=CAPTURE_OUTPUT_SCHEMA,
             annotations=types.ToolAnnotations(

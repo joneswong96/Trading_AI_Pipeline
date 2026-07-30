@@ -53,8 +53,8 @@ forbidden; the active capture-plan guard fails closed if they return.
 | Component | Current authority |
 |---|---|
 | Case path | `project_a/case_contract.py`, `project_a_analysis/store.py`, `project_a_analysis/case_schema.py`, `ingest/project_a/raw_producer_adapter.py`; `project_a_ingress` is an explicit authenticated live composition root, started only by separate Owner authorization |
-| Capture | `project_a_capture_service`, loopback `127.0.0.1:8765`, fixed plan `project_a.capture_plan/1.5` |
-| Browser evidence | Chrome CDP `9333`; `9222` may be supplemental only when an approved plan selects it; `4999` is test/acceptance only |
+| Capture | `project_a_capture_service`, loopback `127.0.0.1:8765`, fixed plan `project_a.capture_plan/1.6` |
+| Browser evidence | Chrome CDP `9333` remains read-only evidence; implemented/tested (not deployed) 9222 is exact-target supplemental structured evidence; `4999` is test/acceptance only |
 | Worker | `python -m project_a_analysis.worker --db <Project A DB>` |
 | Case database | `storage/project_a_case.db` only; current source defines managed Case schema V2 with an additive V1-to-V2 migration, but the production file has not been opened or migrated by this build |
 | Historical database | `storage/project_a.db` is **HISTORICAL / PRE-CASE / READ-ONLY EVIDENCE**. It is not Case V1 authority and must never receive Case schema or Case writes. |
@@ -88,8 +88,29 @@ No Integrated, Validated, Operating, or `VERTICAL_SLICE_PROVEN` claim is valid.
 Case V2 persistence is implemented and regression-tested against isolated
 temporary databases, including the exact 600-second boundary, non-resetting
 retouches, supersession, E1 exclusion, restart/idempotence, migration rollback,
-and partial-schema rejection. The next implementation gate is controlled 9222
-structured evidence integration with an exact target registry and provenance.
+and partial-schema rejection. Gate 3 controlled 9222 structured evidence is
+implemented and focused-tested, not deployed or Operating. It uses a versioned
+exact registry and only `Runtime.evaluate` on a single exact
+`/devtools/page/<target_id>` socket per saved layout. Vendor provenance is
+`tradingview-mcp@1.0.0`, commit `4795784a19dd64ff4e2649d2499a536b01bd2d68`;
+Project A hardens that vendored bridge by forbidding first-fuzzy-target behavior.
+Deployment preflight requires XAU layouts `cpPWuLlN` (5m/1m type 19),
+`avpCVaw2` (30m/15m type 19), and `X8AjBAIW` (4H/1H type 1), each with exact
+MACD identity. Runtime capture treats every 9222 read as supplemental so a
+later tab outage becomes explicit `UNAVAILABLE` and cannot deadlock the
+authoritative 9333 path. `ocVwlz2C` DXY 1m and XAU 15s type-19 reads are
+optional. `paH6jur7`/Renko V2 is not authoritative; post-LIQ `RENKO_E1`
+remains E1 producer authority. Conflicting overlapping fields remain
+`CONFLICT`; neither source replaces the other. Bid/ask/spread are UNAVAILABLE
+unless directly exposed.
+
+The fresh combined preflight completed at `2026-07-30T07:30:06.250Z` with all
+five 9333 views and all eight 9222 structured reads complete, no browser
+mutation, capture plan `project_a.capture_plan/1.6`, registry
+`project_a.9222_registry/1.1`, and immutable manifest SHA-256
+`5a6ce527293aed4e8a7f258df97260c2ce059d46feabc5c570e327f63467e87d`.
+The manifest is stored under
+`storage/project_a_mcp_evidence/preflight/preflight_5a6ce527293aed4e8a7f258df97260c2ce059d46feabc5c570e327f63467e87d.json`.
 Live provider, Telegram, and Notion runtime activation remain later shadow
 gates and require fresh end-to-end evidence.
 

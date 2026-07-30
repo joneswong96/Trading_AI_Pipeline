@@ -105,7 +105,7 @@ Never copy canary DB rows into a production/runtime database.
 - **5B-R4 event-authority capture (current authority — supersedes the plot-value
   read):** the Liquidity Levels V2 study exposes no plot series, so the capture no
   longer extracts numeric plot values from it. Under capture plan version
-  `project_a.capture_plan/1.5` the LIQUIDITY_LEVELS_V2 read produces one evidence
+  `project_a.capture_plan/1.6` the LIQUIDITY_LEVELS_V2 read produces one evidence
   object with two provenance components: **event_facts** (authoritative numeric
   touched-level facts — level_price/id/version/side/touch/producer/event_time —
   sourced from the immutable LIQ_V2 canonical event, provenance

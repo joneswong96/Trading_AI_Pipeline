@@ -214,8 +214,8 @@ def live_service(tmp_path):
 def test_frozen_plans_and_schema_are_exact():
     baseline = plan_for_stage("LIQ_BASELINE")
     delta = plan_for_stage("E1_DELTA")
-    assert (len(baseline.structured_reads), len(baseline.screenshots)) == (11, 5)
-    assert (len(delta.structured_reads), len(delta.screenshots)) == (5, 2)
+    assert (len(baseline.structured_reads), len(baseline.screenshots)) == (18, 5)
+    assert (len(delta.structured_reads), len(delta.screenshots)) == (9, 2)
     assert plan_sha256(baseline) == PLAN_SHA256S["LIQ_BASELINE"]
     assert plan_sha256(delta) == PLAN_SHA256S["E1_DELTA"]
     assert CAPTURE_INPUT_SCHEMA["additionalProperties"] is False
@@ -656,10 +656,10 @@ def test_baseline_capture_exact_manifest_audit_and_idempotent_replay(tmp_path):
     first = capture.capture(request())
     assert len(first.images) == 5
     reads = first.structured["structured_evidence"]["structured_read_results"]
-    assert len(reads) == 11
+    assert len(reads) == 18
     assert [item for item in reads if item["request_id"] == "read_9222_dxy_1m"] == [{
         "request_id": "read_9222_dxy_1m", "status": "UNAVAILABLE",
-        "reason": "SOURCE_PORT_NOT_AUTHORIZED",
+        "reason": "SOURCE_PORT_NOT_COMPOSED",
     }]
     assert first.structured["image_evidence_ids"] == [
         "screenshot_9333_xau_intraday", "screenshot_9333_xau_30m_15m",
@@ -805,10 +805,14 @@ def test_e1_capture_is_bounded_delta(tmp_path):
     package = capture.capture(request("E1_DELTA"))
     assert len(package.images) == 2
     assert {item["request_id"] for item in package.structured["structured_evidence"]["structured_read_results"]} == {
-        "read_9333_xau_current", "read_9333_xau_closed_ohlc_5m",
-        "read_9333_xau_macd_5m", "read_9333_renko_5s",
-        "read_9333_xau_5s_price_action",
-    }
+            "read_9333_xau_current", "read_9333_xau_closed_ohlc_5m",
+            "read_9333_xau_macd_5m", "read_9333_renko_5s",
+            "read_9333_xau_5s_price_action",
+            "read_9222_xau_closed_ohlc_1m_5m",
+            "read_9222_xau_macd_1m_5m",
+            "read_9222_xau_15s_price_action",
+            "read_9222_dxy_1m",
+        }
 
 
 def test_request_id_replay_conflict_is_terminal(tmp_path):

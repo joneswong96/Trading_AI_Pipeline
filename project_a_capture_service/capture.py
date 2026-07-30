@@ -30,6 +30,7 @@ from .cdp import (
     validate_png,
     validate_view,
 )
+from .cdp9222 import Exact9222Adapter
 from .plans import CapturePlan, plan_for_stage, plan_sha256
 from .schemas import (
     CAPTURE_PLAN_VERSION,
@@ -251,11 +252,18 @@ def _fields_for(
     view: ViewSnapshot,
     observed_at: str,
     liquidity_event_facts: dict[str, Any],
+    *,
+    allow_volume_candles: bool = False,
 ) -> dict[str, Any]:
     kind = request["read_kind"]
     timeframes = list(request["timeframes"])
     charts = {timeframe: _chart(view, timeframe) for timeframe in timeframes}
-    if any(chart.get("chart_type_name") != "standard_candles" for chart in charts.values()):
+    allowed_numeric_types = (
+        {"standard_candles", "volume_candles"}
+        if allow_volume_candles else
+        {"standard_candles"}
+    )
+    if any(chart.get("chart_type_name") not in allowed_numeric_types for chart in charts.values()):
         raise CaptureFailure(
             "CAPTURE_PLAN_MISMATCH",
             f"{request['request_id']} attempted structured numeric extraction from a visual-context-only Volume pane",
@@ -415,6 +423,16 @@ def _fields_for(
                   "change": closed["close"] - previous["close"], "sma20": sma20,
                   "distance": closed["close"] - sma20, "source_bar_time": _source_time(closed),
                   "confirmed": True}
+    elif kind == "DXY_SUPPLEMENTAL":
+        chart = charts[timeframes[0]]
+        current = _bar(chart, "current_bar")
+        closed = _bar(chart, "closed_bar")
+        fields = {
+            "current": current["close"],
+            "close": closed["close"],
+            "source_bar_time": _source_time(closed),
+            "confirmed": True,
+        }
     elif kind == "RENKO_STATE":
         chart = charts[timeframes[0]]
         bar = _bar(chart, "closed_bar")
@@ -456,6 +474,7 @@ def _state_fingerprint(snapshots: dict[str, ViewSnapshot]) -> str:
 class CaptureEngine:
     def __init__(self, *, artifact_root: str | Path, audit_store: AuditStore,
                  backend: ReadOnlyBackend | None = None,
+                 supplemental_9222: Exact9222Adapter | None = None,
                  clock: Callable[[], datetime] | None = None,
                  timeout_seconds: float = 45,
                  monotonic: Callable[[], float] | None = None):
@@ -463,6 +482,9 @@ class CaptureEngine:
         self.artifact_root.mkdir(parents=True, exist_ok=True)
         self.audit_store = audit_store
         self.backend = backend or ProductionCdpBackend()
+        # 9222 is opt-in composition.  This preserves isolated 9333 fixture
+        # tests and ensures no test opens a live 9222 listener accidentally.
+        self.supplemental_9222 = supplemental_9222
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         if timeout_seconds <= 0 or timeout_seconds > 120:
             raise ValueError("capture timeout must be in (0,120] seconds")
@@ -639,15 +661,60 @@ class CaptureEngine:
                 raise CaptureFailure("BROWSER_STATE_CHANGED", "browser identity/configuration changed during capture")
             observed_at = utc_z(self.clock())
             read_results = []
+            supplemental_results = None
+            if self.supplemental_9222 is not None:
+                supplemental_results = self._bounded(
+                    deadline, self.supplemental_9222.capture
+                )
             for read in plan.structured_reads:
                 if read["source"]["port"] != 9333:
-                    if read.get("required") is not False:
-                        raise CaptureFailure("CAPTURE_PLAN_MISMATCH", "required non-9333 read is forbidden", retryable=False)
-                    read_results.append({"request_id": read["request_id"], "status": "UNAVAILABLE",
-                                         "reason": "SOURCE_PORT_NOT_AUTHORIZED"})
+                    role = read["source"]["role"]
+                    snapshot = (
+                        (supplemental_results or {}).get("snapshots", {}).get(role)
+                    )
+                    if snapshot is None:
+                        reason = (
+                            (supplemental_results or {})
+                            .get("unavailable", {})
+                            .get(role, "SOURCE_PORT_NOT_COMPOSED")
+                        )
+                        read_results.append({
+                            "request_id": read["request_id"],
+                            "status": "UNAVAILABLE",
+                            "reason": reason,
+                        })
+                        constituent_statuses.append(ConstituentStatus(
+                            constituent_id=read["request_id"],
+                            kind="STRUCTURED_READ",
+                            status="UNAVAILABLE",
+                            technical_failure_code=reason,
+                        ))
+                        continue
+                    fields = _fields_for(
+                        read,
+                        snapshot,
+                        observed_at,
+                        request.liquidity_event_facts.model_dump(mode="json"),
+                        allow_volume_candles=True,
+                    )
+                    source = _source_result(read, snapshot)
+                    read_results.append({
+                        "request_id": read["request_id"],
+                        "status": "COMPLETED",
+                        "source": source,
+                        "read_kind": read["read_kind"],
+                        "timeframes": read["timeframes"],
+                        "closed_bars_only": read["closed_bars_only"],
+                        "indicator_parameters": read["indicator_parameters"],
+                        "fields": fields,
+                        "observed_at": observed_at,
+                        "closed_bars_only_verified": read["closed_bars_only"],
+                        "target_binding_verified": True,
+                    })
                     constituent_statuses.append(ConstituentStatus(
-                        constituent_id=read["request_id"], kind="STRUCTURED_READ",
-                        status="UNAVAILABLE", technical_failure_code="SOURCE_PORT_NOT_AUTHORIZED",
+                        constituent_id=read["request_id"],
+                        kind="STRUCTURED_READ",
+                        status="COMPLETED",
                     ))
                     continue
                 view = before[read["source"]["role"]]
@@ -672,6 +739,10 @@ class CaptureEngine:
             structured_evidence = {
                 "structured_read_results": read_results, "screenshot_results": screenshot_results,
             }
+            if supplemental_results is not None:
+                structured_evidence["supplemental_9222_provenance"] = (
+                    supplemental_results["provenance"]
+                )
             if len(canonical_json(structured_evidence).encode("utf-8")) > MAX_STRUCTURED_BYTES:
                 raise CaptureFailure("STRUCTURED_READ_INCOMPLETE", "structured evidence exceeded size limit")
             completed = self.clock().astimezone(timezone.utc)
@@ -773,6 +844,46 @@ class CaptureEngine:
             }
             result["sha256"] = hashlib.sha256(canonical_json(result).encode("utf-8")).hexdigest()
             structured_reads.append(result)
+        supplemental_preflight = None
+        if self.supplemental_9222 is not None:
+            supplemental = self.supplemental_9222.capture(strict_required=True)
+            supplemental_reads = []
+            for read in plan.structured_reads:
+                if read["source"]["port"] != 9222:
+                    continue
+                role = read["source"]["role"]
+                snapshot = supplemental["snapshots"].get(role)
+                if snapshot is None:
+                    supplemental_reads.append({
+                        "request_id": read["request_id"],
+                        "status": "UNAVAILABLE",
+                        "reason": supplemental["unavailable"].get(
+                            role, "STRUCTURED_READ_INCOMPLETE"
+                        ),
+                    })
+                    continue
+                fields = _fields_for(
+                    read, snapshot, observed_at, {},
+                    allow_volume_candles=True,
+                )
+                item = {
+                    "request_id": read["request_id"],
+                    "status": "COMPLETED",
+                    "source": _source_result(read, snapshot),
+                    "read_kind": read["read_kind"],
+                    "timeframes": read["timeframes"],
+                    "fields": fields,
+                    "observed_at": observed_at,
+                    "target_binding_verified": True,
+                }
+                item["sha256"] = hashlib.sha256(
+                    canonical_json(item).encode("utf-8")
+                ).hexdigest()
+                supplemental_reads.append(item)
+            supplemental_preflight = {
+                "provenance": supplemental["provenance"],
+                "structured_reads": supplemental_reads,
+            }
         preflight_dir = (self.artifact_root / "preflight").resolve()
         preflight_dir.mkdir(parents=True, exist_ok=True)
         screenshots = []
@@ -805,6 +916,7 @@ class CaptureEngine:
                        "alert_inventory_count": item.alert_inventory_count}
                       for item in before.values()],
             "structured_reads": structured_reads,
+            "supplemental_9222": supplemental_preflight,
             "screenshots": screenshots, "mutation_detected": False,
             "script_id": SCRIPT_ID, "script_version": SCRIPT_VERSION, "script_sha256": SCRIPT_SHA256,
         }

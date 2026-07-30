@@ -68,3 +68,15 @@ def overlapping_field_report(bundle: Mapping[str, object]) -> list[dict[str, obj
                                "fixed_9333": fixed_value, "mcp_9222": mcp_value,
                                "status": "MATCH" if fixed_value == mcp_value else "CONFLICT"})
     return report
+
+
+def compare_overlapping_fields(fixed_9333: Mapping[str, object], mcp_9222: Mapping[str, object]) -> list[dict[str, object]]:
+    """Return both observations, including absence; never choose a replacement value."""
+    _reject_secrets(fixed_9333)
+    _reject_secrets(mcp_9222)
+    report = []
+    for field in sorted(set(fixed_9333) | set(mcp_9222)):
+        left, right = fixed_9333.get(field), mcp_9222.get(field)
+        status = "UNAVAILABLE" if field not in fixed_9333 or field not in mcp_9222 else ("MATCH" if left == right else "CONFLICT")
+        report.append({"field": field, "fixed_9333": left, "mcp_9222": right, "status": status})
+    return report

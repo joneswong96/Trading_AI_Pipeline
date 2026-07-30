@@ -58,6 +58,10 @@ E1_READ_IDS = frozenset({
     "read_9333_xau_macd_5m",
     "read_9333_renko_5s",
     "read_9333_xau_5s_price_action",
+    "read_9222_xau_closed_ohlc_1m_5m",
+    "read_9222_xau_macd_1m_5m",
+    "read_9222_xau_15s_price_action",
+    "read_9222_dxy_1m",
 })
 E1_SCREENSHOT_IDS = frozenset({"screenshot_9333_xau_intraday", "screenshot_9333_renko"})
 # Frozen plan hashes are pinned per CAPTURE_PLAN_VERSION. The 1.4 migration
@@ -67,8 +71,8 @@ E1_SCREENSHOT_IDS = frozenset({"screenshot_9333_xau_intraday", "screenshot_9333_
 # E1_DELTA is unaffected (the read is baseline-only). Historical hashes:
 #   1.3 LIQ_BASELINE 57dbff7d…  1.4 LIQ_BASELINE 0dcced2e…  (inspection only)
 PLAN_SHA256S = {
-    "LIQ_BASELINE": "1c8d90fd8e163147abd04faca746eb3959a88b39e675b81231d77f9d2ba1c10b",
-    "E1_DELTA": "a31d3ca83d29a681d2962a53ebd132f0f44d8095898b0883ecb823335a0eee63",
+    "LIQ_BASELINE": "6c57ae16b28afb0d642f8244d4cfef4621749251572a89e080714c55d834398a",
+    "E1_DELTA": "4aaa85f42055bc268ab0b314bf74a877205638ed03e08449e6f614061ac4984e",
 }
 
 

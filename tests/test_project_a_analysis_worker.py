@@ -34,6 +34,7 @@ from project_a_analysis.worker import AnalysisWorker, McpToolCapture, main as wo
 import project_a_analysis.worker as worker_module
 import project_a_analysis.store as store_module
 from project_a_capture_service.cdp import CaptureFailure
+from project_a_capture_service.plans import E1_READ_IDS
 
 
 ROOT = Path(__file__).parents[1]
@@ -362,9 +363,7 @@ def test_e1_three_update_chain_forms_single_case_story_parent_chain(tmp_path):
         assert len(call[1].images) == 2
         read_ids = {item["request_id"]
                     for item in delta["analyst_context"]["latest_delta_evidence"]["structured_read_results"]}
-        assert read_ids == {
-            "read_9333_xau_current", "read_9333_xau_closed_ohlc_5m", "read_9333_xau_macd_5m",
-            "read_9333_renko_5s", "read_9333_xau_5s_price_action"}   # no unsupported 1m numeric reads
+        assert read_ids == E1_READ_IDS
 
     # Retry of the same E1 event does not count; a distinct E1 with identical
     # evidence still counts.
@@ -974,7 +973,7 @@ def test_invalid_mcp_image_does_not_poison_corrected_retry(tmp_path):
         "script_version": "1.1",
         "structured_evidence": good.structured_evidence,
         "image_evidence_ids": [item["evidence_id"] for item in good.images],
-        "account": "Jonesy_Wong", "capture_plan_version": "project_a.capture_plan/1.5",
+        "account": "Jonesy_Wong", "capture_plan_version": "project_a.capture_plan/1.6",
         "capture_plan_sha256": hashlib.sha256(canonical_json({
             "structured_reads": json.loads(pending["request_context_json"])["capture"]["accepted_request"]["structured_reads"],
             "screenshot_requests": json.loads(pending["request_context_json"])["capture"]["accepted_request"]["screenshot_requests"],
