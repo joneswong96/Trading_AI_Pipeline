@@ -97,3 +97,39 @@ After activation, the next natural LIQ Case must be observed through Baseline,
 material E1, Telegram, Notion Call Log, and the 24-hour hypothetical outcome.
 That observation should be appended here; it must not rewrite this controlled
 release evidence.
+
+## Natural LIQ intake incident — 2026-07-31
+
+TradingView delivered a real `LIQ_TOUCH` at `2026-07-31T04:52:01.608800Z`
+(`14:52:01` Australia/Sydney). The immutable event was accepted as
+`evt1_df70fccb74520a297563699eada2037ecaca8e5bc62423446de67f44369d8186`
+with BID liquidity level `4074.54`.
+
+The event exposed a production activation defect: the live ingress still used
+the already-consumed one-shot `A-NATURAL-02` acceptance slot. The receipt was
+preserved, but no Case was projected. Commit `df0b959` changed only production
+runtime composition to continuous valid-LIQ projection while preserving
+one-shot gates for bounded acceptance tests. It also added atomic, idempotent
+reconciliation from an immutable accepted receipt.
+
+Validation and deployment evidence:
+
+- Focused ingress/campaign regression: `60 passed`
+- Full regression: `949 passed, 1 skipped`
+- Pre-change live DB backup:
+  `storage/backups/project-a-live-fix-20260731-1452/project_a_case.db`
+- Backup SHA-256:
+  `8FB5A8B173C5DCD79628E91AADBEAB0E9EB58DEDA24EF31D5EF0E1EC71242E3A`
+- Reconciled Case: `case_748af3e25b4bdeb346f187080849f591`
+- Baseline job: `job_aa3137667ad212dae18f601062dd53b0`
+- Capture: `capture_f959806faa768bcf9a91629887c90f4a`
+- Capture manifest SHA-256:
+  `5e31787925170d855631a2f721b90fa904fab21fbbb68a9cbf7287dc81df1573`
+- Final job state: `CAPTURED`
+- Live DB `quick_check`: `ok`
+- Ingress security probes: passed
+
+This proves natural TradingView intake, continuous Case creation, and full
+Baseline evidence capture. Sol analysis, Telegram/Notion output, material E1,
+and hypothetical outcome remain pending because the provider is deliberately
+disabled without owner-controlled OpenAI credentials and billing confirmation.

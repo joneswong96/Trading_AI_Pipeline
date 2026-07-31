@@ -1,7 +1,7 @@
 # Current Project A authority and topology
 
 Status: **CURRENT AUTHORITY / V1 SOURCE COMPLETE / CONTROLLED-SHADOW
-VALIDATED / CORE RUNTIME DEPLOYED / LIVE AI ACTIVATION PENDING**.
+VALIDATED / NATURAL LIQ INTAKE＋CAPTURE PROVEN / LIVE AI ACTIVATION PENDING**.
 This document supersedes every unlabelled legacy M0 and Session 0–5 planning
 statement for active Project A.
 
@@ -46,7 +46,7 @@ independent structure-stop, 1R, 24-hour hypothetical outcome. Confidence must
 be labelled as an uncalibrated AI estimate.
 
 The deterministic Baseline/E1 routing gate and Grade V2 output contract are
-implemented and regression-tested (`946 passed, 1 skipped`): Baselines select
+implemented and regression-tested (`949 passed, 1 skipped`): Baselines select
 `gpt-5.6-sol`, normal E1s select `gpt-5.6-terra`, and only one Sol review may
 follow a direction reversal or conflicting/invalid evidence. The append-only
 routing ledger records route, model, medium reasoning effort, request SHA, and
@@ -66,7 +66,7 @@ forbidden; the active capture-plan guard fails closed if they return.
 
 | Component | Current authority |
 |---|---|
-| Case path | `project_a/case_contract.py`, `project_a_analysis/store.py`, `project_a_analysis/case_schema.py`, `ingest/project_a/raw_producer_adapter.py`; `project_a_ingress` is an explicit authenticated live composition root, started only by separate Owner authorization |
+| Case path | `project_a/case_contract.py`, `project_a_analysis/store.py`, `project_a_analysis/case_schema.py`, `ingest/project_a/raw_producer_adapter.py`; `project_a_ingress` is the authenticated continuous live composition root |
 | Capture | `project_a_capture_service`, loopback `127.0.0.1:8765`, fixed plan `project_a.capture_plan/1.7` |
 | Browser evidence | Chrome CDP `9333` is the authoritative read-only evidence surface; `9222` is deployed as exact-target supplemental structured evidence; `4999` is test/acceptance only |
 | Worker | `python -m project_a_analysis.worker --db <Project A DB>` |
@@ -82,7 +82,9 @@ entrypoint reads the current-user `ProjectA/IngressToken` only into the
 in-process application closure and binds only `127.0.0.1:8000`. Unauthenticated
 alert submission returns `401`, and `/docs` is not exposed. Importing
 `project_a_ingress.app` remains inactive-by-default for isolated tests and
-opens no listener.
+opens no listener. Production continuously projects every valid fresh LIQ
+event; the one-shot `A-NATURAL` gates remain acceptance-test controls only and
+are not part of the production runtime.
 
 Case worker, Console, CLI, and current raw-ingest configuration fail closed if
 pointed at the historical DB. They accept only the exact dedicated production
@@ -101,8 +103,10 @@ outputs.
 
 `VERTICAL_SLICE_PROVEN` is valid only for the controlled, provider-network-
 disabled canary described in the release evidence. It is explicitly not
-natural-market acceptance and not evidence of a live Sol/Terra API call or
-external Telegram/Notion delivery. Case V2 persistence is implemented,
+natural-market AI/output acceptance and not evidence of a live Sol/Terra API
+call or external Telegram/Notion delivery. Natural LIQ intake, Case creation,
+and full Baseline capture are separately proven by the 2026-07-31 incident
+record in the release evidence. Case V2 persistence is implemented,
 deployed, and regression-tested, including the exact 600-second boundary,
 non-resetting retouches, supersession, E1 exclusion, restart/idempotence,
 migration rollback, and partial-schema rejection. Gate 3 exact 9222 structured
@@ -129,10 +133,11 @@ mutation, capture plan `project_a.capture_plan/1.7`, registry
 The manifest is stored under
 `storage/project_a_mcp_evidence/preflight/preflight_5a6ce527293aed4e8a7f258df97260c2ce059d46feabc5c570e327f63467e87d.json`.
 The only remaining activation gate is owner-supplied OpenAI API credentials
-and explicit billing confirmation. Once present, a natural-market Baseline,
-material E1, external Telegram/Notion delivery, and 24-hour outcome lifecycle
-must be observed and appended as operating evidence. This is an activation
-check, not unfinished V1 source work.
+and explicit billing confirmation. Once present, the already captured natural
+Case can receive its Sol Baseline; a later material E1, external
+Telegram/Notion delivery, and 24-hour outcome lifecycle must then be observed
+and appended as operating evidence. This is an activation check, not unfinished
+V1 source work.
 
 ## Hypothetical 1R outcome service
 
