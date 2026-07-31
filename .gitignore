@@ -12,6 +12,7 @@ storage/calls/*
 storage/pw_profile/
 storage/*.db
 storage/*.db-journal
+storage/backups/
 storage/project_a_capture_evidence/
 storage/project_a_mcp_evidence/
 
