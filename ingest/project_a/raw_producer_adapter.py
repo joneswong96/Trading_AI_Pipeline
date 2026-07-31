@@ -463,7 +463,7 @@ class ProjectARawProducerStore:
 class ProjectARawProducerAdapter:
     def __init__(
         self, config: ProjectAConfig, *, clock: Clock | None = None,
-        natural_ingress: bool = False, campaign_id: str = CAMPAIGN_ID,
+        natural_ingress: bool = False, campaign_id: str | None = CAMPAIGN_ID,
     ):
         config.assert_safe()
         self.config = config
@@ -565,6 +565,143 @@ class ProjectARawProducerAdapter:
         evidence.pop("emitted_at", None)
         return "sha256:" + hashlib.sha256(canonical_json_bytes(evidence)).hexdigest()
 
+    @staticmethod
+    def _assert_telemetry_only_pipeline(pipeline: Any) -> None:
+        if pipeline.make_sense_request.full_capture_requested:
+            raise Section2PipelineError("raw producer ingress cannot request capture")
+        if any((
+            pipeline.runtime_enabled, pipeline.provider_enabled,
+            pipeline.writer_enabled, pipeline.broker_enabled, pipeline.order_placed,
+            pipeline.dash_request.dispatch_enabled, pipeline.dash_request.network_enabled,
+        )):
+            raise Section2PipelineError("raw producer ingress side-effect boundary violated")
+
+    def reconcile_accepted_liq(self, canonical_event_id: str) -> dict[str, Any]:
+        """Project one previously accepted, campaign-blocked LIQ event.
+
+        Raw receipts and canonical producer events remain immutable.  The
+        original receipt timestamp is used for freshness and Case timing, and
+        the Case/research projection is one atomic, idempotent transaction.
+        """
+        if not isinstance(canonical_event_id, str) or not canonical_event_id:
+            raise ValueError("canonical_event_id is required")
+        with self.store.database.transaction(immediate=True) as conn:
+            row = conn.execute(
+                "SELECT e.rowid AS event_rowid,e.*,r.raw_body,r.received_at,r.status AS receipt_status "
+                "FROM project_a_producer_events e "
+                "JOIN project_a_producer_receipts r ON r.ingest_id=e.first_ingest_id "
+                "WHERE e.canonical_event_id=?",
+                (canonical_event_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("canonical event does not exist")
+            if row["receipt_status"] != "ACCEPTED":
+                raise ValueError("canonical event receipt is not accepted")
+            canonical_document = json.loads(row["canonical_json"])
+            if canonical_document.get("event") != "LIQ_TOUCH":
+                raise ValueError("canonical event is not LIQ_TOUCH")
+            mapped = conn.execute(
+                "SELECT case_id FROM project_a_case_event_history WHERE canonical_event_id=?",
+                (canonical_event_id,),
+            ).fetchone()
+            if mapped is not None:
+                return {
+                    "queued": False,
+                    "duplicate": True,
+                    "reason": "CASE_EVENT_DUPLICATE",
+                    "case_id": mapped["case_id"],
+                    "canonical_event_id": canonical_event_id,
+                }
+            if conn.execute(
+                "SELECT 1 FROM project_a_liq_research_requests WHERE canonical_event_id=?",
+                (canonical_event_id,),
+            ).fetchone() is not None:
+                raise RuntimeError("unmapped LIQ event already has a research request")
+
+            raw = bytes(row["raw_body"])
+            event = parse_numeric_event(raw)
+            self._validate_source_authority(event)
+            received_at = datetime.fromisoformat(
+                str(row["received_at"]).replace("Z", "+00:00")
+            ).astimezone(timezone.utc)
+            if not self._is_active_liq_touch(event, received_at):
+                raise ValueError("accepted LIQ event was not active at receipt time")
+
+            history = conn.execute(
+                "SELECT r.raw_body FROM project_a_producer_events e "
+                "JOIN project_a_producer_receipts r ON r.ingest_id=e.first_ingest_id "
+                "WHERE e.rowid<=? ORDER BY e.source_bar_time,e.canonical_event_id",
+                (row["event_rowid"],),
+            ).fetchall()
+            pipeline = OfflineSection2Pipeline(approved_source_identities()).compile(
+                producer_events=[bytes(item["raw_body"]) for item in history],
+                trigger_event_id=event.producer_event_id,
+                requested_at=received_at,
+                macd={}, dxy={}, htf_context={},
+                freshness=self._missing_freshness(),
+            )
+            self._assert_telemetry_only_pipeline(pipeline)
+            request_document = pipeline.evidence_bundle_request.document()
+            request_bytes = canonical_json_bytes(request_document)
+            request_sha256 = hashlib.sha256(request_bytes).hexdigest()
+            result = enqueue_analysis_trigger(
+                conn,
+                canonical_event=canonical_document,
+                recorded_at=received_at,
+                evidence_request=request_document,
+            )
+            if result.get("retouched"):
+                result = {**result, "reconciled": True, "canonical_event_id": canonical_event_id}
+            elif result.get("queued"):
+                evidence_key = self._liq_research_evidence_key(event)
+                touch_fingerprint = self._liq_touch_fingerprint(event)
+                conn.execute(
+                    "INSERT INTO project_a_liq_research_requests("
+                    "canonical_event_id,ingest_id,evidence_key,touch_fingerprint_sha256,"
+                    "level_id,touch_count,requested_at,evidence_acquisition_mode,"
+                    "evidence_request_json,evidence_request_sha256,target_binding_status,"
+                    "request_status,legacy_wake_eligible,provider_eligible,writer_eligible,order_eligible"
+                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,0,0,0)",
+                    (
+                        canonical_event_id,
+                        row["first_ingest_id"],
+                        evidence_key,
+                        touch_fingerprint,
+                        str(event.data["level_id"]),
+                        int(event.data["touch_count"]),
+                        str(row["received_at"]),
+                        "MCP_STRUCTURED_READS_AND_SCREENSHOTS",
+                        request_bytes.decode("utf-8"),
+                        request_sha256,
+                        "UNBOUND_REQUIRES_PREFLIGHT",
+                        "PENDING",
+                    ),
+                )
+                conn.execute(
+                    "INSERT INTO project_a_liq_research_status_history("
+                    "canonical_event_id,status,recorded_at"
+                    ") VALUES (?,'PENDING',?)",
+                    (canonical_event_id, str(row["received_at"])),
+                )
+                conn.execute(
+                    "INSERT INTO project_a_case_audit("
+                    "case_id,recorded_at,action,document_json"
+                    ") VALUES (?,?,?,?)",
+                    (
+                        result["case_id"],
+                        str(row["received_at"]),
+                        "ACCEPTED_LIQ_RECONCILED",
+                        canonical_json_bytes({
+                            "canonical_event_id": canonical_event_id,
+                            "source": "IMMUTABLE_ACCEPTED_RECEIPT",
+                        }).decode("utf-8"),
+                    ),
+                )
+                result = {**result, "reconciled": True, "canonical_event_id": canonical_event_id}
+            else:
+                raise RuntimeError("accepted LIQ reconciliation did not create or update a Case")
+            return result
+
     def receive(
         self, raw: bytes, *, detection: RawProducerDetection | None = None,
     ) -> RawProducerResult:
@@ -659,14 +796,7 @@ class ProjectARawProducerAdapter:
                     macd={}, dxy={}, htf_context={},
                     freshness=self._missing_freshness(),
                 )
-                if pipeline.make_sense_request.full_capture_requested:
-                    raise Section2PipelineError("raw producer ingress cannot request capture")
-                if any((
-                    pipeline.runtime_enabled, pipeline.provider_enabled,
-                    pipeline.writer_enabled, pipeline.broker_enabled, pipeline.order_placed,
-                    pipeline.dash_request.dispatch_enabled, pipeline.dash_request.network_enabled,
-                )):
-                    raise Section2PipelineError("raw producer ingress side-effect boundary violated")
+                self._assert_telemetry_only_pipeline(pipeline)
                 state_bytes = pipeline.numeric_state.canonical_snapshot()
                 state_hash = hashlib.sha256(state_bytes).hexdigest()
                 correlation = self._correlation_status(
@@ -756,7 +886,7 @@ class ProjectARawProducerAdapter:
                                     "re-touch must advance both touch count and source time",
                                 )
                 if research_wake:
-                    if self.natural_ingress and not consume_campaign_slot(
+                    if self.natural_ingress and self.campaign_id is not None and not consume_campaign_slot(
                         conn, ingest_id=ingest_id,
                         event_id=event.canonical_event_id, consumed_at=received_at,
                         campaign_id=self.campaign_id,

@@ -99,7 +99,7 @@ def create_case_ingress(
     enabled: bool = False,
     database_path: str | Path | None = None,
     bearer_token: str | None = None,
-    campaign_id: str = CAMPAIGN_ID,
+    campaign_id: str | None = CAMPAIGN_ID,
     live: bool = False,
     clock: Callable[[], datetime] = _utc_now,
 ) -> FastAPI:

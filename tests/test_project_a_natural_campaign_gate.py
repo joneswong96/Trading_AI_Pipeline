@@ -118,3 +118,76 @@ def test_owner_campaign_control_can_initialize_and_arm_inside_transaction(tmp_pa
     monkeypatch.setattr(campaign_controls, "ACTIVE_CASE_DATABASE", tmp_path / "live.db")
     campaign_controls.arm_campaign(campaign_id=A_NATURAL_02)
     assert campaign_controls.campaign_state(campaign_id=A_NATURAL_02)["status"] == "ARMED"
+
+
+def test_continuous_production_mode_does_not_consume_acceptance_slots(tmp_path):
+    path = tmp_path / "continuous.db"
+    live = ProjectARawProducerAdapter(
+        ProjectAConfig(database_path=path),
+        clock=lambda: datetime(2026, 7, 20, 1, 2, 5, tzinfo=timezone.utc),
+        natural_ingress=True,
+        campaign_id=None,
+    )
+    second = deepcopy(EVENT)
+    second.update(
+        event_id="continuous-second-level",
+        source_bar_time="2026-07-20T01:02:01Z",
+        created_at_source="2026-07-20T00:31:00Z",
+        level_price="3390.00",
+        market_price="3389.50",
+        source_creation_identity={
+            "source_family": "BODY_PIVOT",
+            "source_timeframe": "5m",
+            "source_pivot_time": "2026-07-20T00:31:00Z",
+            "source_sequence": 18,
+        },
+    )
+    assert live.receive(raw(EVENT)).research_wake is True
+    assert live.receive(raw(second)).research_wake is True
+    assert count(path, "project_a_cases") == 2
+    with ProjectADatabase(path).connect() as conn:
+        statuses = {
+            row["campaign_id"]: row["status"]
+            for row in conn.execute("SELECT campaign_id,status FROM project_a_natural_campaign_gate")
+        }
+    assert statuses == {A_NATURAL_01: "CLOSED", A_NATURAL_02: "CLOSED"}
+
+
+def test_campaign_blocked_accepted_liq_can_be_reconciled_once(tmp_path):
+    path = tmp_path / "reconcile.db"
+    blocked = adapter(path).receive(raw(EVENT))
+    assert blocked.research_wake is False
+    assert count(path, "project_a_cases") == 0
+    with ProjectADatabase(path).connect() as conn:
+        event_id = conn.execute(
+            "SELECT canonical_event_id FROM project_a_producer_events"
+        ).fetchone()[0]
+
+    continuous = ProjectARawProducerAdapter(
+        ProjectAConfig(database_path=path),
+        clock=lambda: datetime(2026, 7, 20, 1, 3, 5, tzinfo=timezone.utc),
+        natural_ingress=True,
+        campaign_id=None,
+    )
+    first = continuous.reconcile_accepted_liq(event_id)
+    replay = continuous.reconcile_accepted_liq(event_id)
+    assert first["queued"] is True and first["reconciled"] is True
+    assert replay["duplicate"] is True and replay["case_id"] == first["case_id"]
+    assert count(path, "project_a_cases") == 1
+    assert count(path, "project_a_analysis_jobs") == 1
+    assert count(path, "project_a_liq_research_requests") == 1
+    with ProjectADatabase(path).connect() as conn:
+        context = json.loads(conn.execute(
+            "SELECT request_context_json FROM project_a_analysis_jobs"
+        ).fetchone()[0])
+        audit = conn.execute(
+            "SELECT action FROM project_a_case_audit ORDER BY audit_id DESC LIMIT 1"
+        ).fetchone()[0]
+    assert context["capture"]["accepted_request"]["structured_reads"]
+    assert context["capture"]["accepted_request"]["screenshot_requests"]
+    assert audit == "ACCEPTED_LIQ_RECONCILED"
+
+
+def test_live_runtime_explicitly_uses_continuous_projection():
+    source = (Path(__file__).parents[1] / "project_a_ingress/runtime.py").read_text()
+    assert "campaign_id=None" in source
