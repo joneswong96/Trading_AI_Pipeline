@@ -659,13 +659,17 @@ class CaptureEngine:
                     evidence_id=screenshot["request_id"], relative_path=relative,
                     sha256=digest, mime_type="image/png", width=width, height=height,
                     captured_at=captured_at, role=role, target_id=snapshot.target.target_id,
+                    pre_render_observed_at=utc_z(snapshot.observed_at),
+                    pre_render_last_bar_at=utc_z(snapshot.last_bar_at),
                 ))
                 image_bytes.append(data)
                 source = dict(screenshot["source"])
                 source["target_id"] = snapshot.target.target_id
                 screenshot_results.append({
                     "request_id": screenshot["request_id"], "status": "COMPLETED",
-                    "source": source, "observed_at": captured_at,
+                    "source": source, "captured_at": captured_at,
+                    "pre_render_observed_at": utc_z(snapshot.observed_at),
+                    "pre_render_last_bar_at": utc_z(snapshot.last_bar_at),
                     "target_binding_verified": True,
                 })
                 constituent_statuses.append(ConstituentStatus(
@@ -676,6 +680,23 @@ class CaptureEngine:
             after = self._snapshots(plan, selected, deadline)
             if _state_fingerprint(after) != before_hash:
                 raise CaptureFailure("BROWSER_STATE_CHANGED", "browser identity/configuration changed during capture")
+            # Runtime can attest target/bar state before and after a PNG request,
+            # but cannot attest that the compositor painted that state.  Do not
+            # mislabel pixels as FRESH without a render token.
+            artifact_by_id = {artifact.evidence_id: artifact for artifact in artifacts}
+            for result in screenshot_results:
+                post = after[result["source"]["role"]]
+                result.update({
+                    "post_render_observed_at": utc_z(post.observed_at),
+                    "post_render_last_bar_at": utc_z(post.last_bar_at),
+                    "visual_evidence_freshness": "UNVERIFIED",
+                })
+                artifact = artifact_by_id[result["request_id"]]
+                artifact_by_id[result["request_id"]] = artifact.model_copy(update={
+                    "post_render_observed_at": utc_z(post.observed_at),
+                    "post_render_last_bar_at": utc_z(post.last_bar_at),
+                })
+            artifacts = [artifact_by_id[artifact.evidence_id] for artifact in artifacts]
             observed_at = utc_z(self.clock())
             read_results = []
             supplemental_results = None
@@ -791,7 +812,8 @@ class CaptureEngine:
                 event_timestamp=request.event_timestamp, capture_plan_version=CAPTURE_PLAN_VERSION,
                 capture_started_at=utc_z(started), capture_completed_at=utc_z(completed),
                 captured_at=utc_z(completed), account="Jonesy_Wong", symbol="XAUUSD", feed="ICMARKETS",
-                cdp_endpoint=CDP_ENDPOINT, evidence_freshness="FRESH",
+                cdp_endpoint=CDP_ENDPOINT, evidence_freshness="MIXED",
+                numeric_evidence_freshness="FRESH", visual_evidence_freshness="UNVERIFIED",
                 structured_reads_complete=True, screenshots_complete=True,
                 capture_request_sha256=request.capture_request_sha256,
                 capture_plan_sha256=request.capture_plan_sha256,

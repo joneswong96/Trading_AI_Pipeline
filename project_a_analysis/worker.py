@@ -335,7 +335,7 @@ class McpToolCapture:
             "script_version": SCRIPT_VERSION,
             "stage": job["stage"],
             "capture_scope": job["capture_scope"], "source_event_id": job["canonical_event_id"],
-            "symbol": "XAUUSD", "feed": "ICMARKETS", "evidence_freshness": "FRESH",
+            "symbol": "XAUUSD", "feed": "ICMARKETS",
             "capture_request_sha256": hashlib.sha256(
                 canonical_json(capture_request).encode("utf-8")
             ).hexdigest(),
@@ -349,6 +349,15 @@ class McpToolCapture:
         }
         if any(structured.get(key) != value for key, value in required.items()):
             raise ValueError("MCP result does not attest the requested capture binding")
+        if not (
+            (structured.get("evidence_freshness") == "FRESH"
+             and "numeric_evidence_freshness" not in structured
+             and "visual_evidence_freshness" not in structured)
+            or (structured.get("evidence_freshness") == "MIXED"
+                and structured.get("numeric_evidence_freshness") == "FRESH"
+                and structured.get("visual_evidence_freshness") == "UNVERIFIED")
+        ):
+            raise ValueError("MCP result freshness contract is invalid")
         evidence_document = structured.get("structured_evidence")
         evidence_ids = structured.get("image_evidence_ids")
         if not isinstance(evidence_document, dict) or not evidence_document:
@@ -417,11 +426,14 @@ class McpToolCapture:
             self._atomic_bytes(path, data)
         manifest = {
             **required,
+            "evidence_freshness": structured.get("evidence_freshness"),
             "capture_method": "MCP",
             "captured_at": structured.get("captured_at"),
             "mcp_tool": self.tool_name,
             "image_count": len(images),
             "capture_plan_version": structured.get("capture_plan_version"),
+            "numeric_evidence_freshness": structured.get("numeric_evidence_freshness") or "FRESH",
+            "visual_evidence_freshness": structured.get("visual_evidence_freshness") or "UNVERIFIED",
             "immutable_evidence_manifest_sha256": structured.get(
                 "immutable_evidence_manifest_sha256"
             ),

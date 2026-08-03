@@ -1,7 +1,6 @@
 # Current Project A authority and topology
 
-Status: **CURRENT AUTHORITY / V1 SOURCE COMPLETE / CONTROLLED-SHADOW
-VALIDATED / NATURAL LIQ INTAKE＋CAPTURE PROVEN / LIVE AI ACTIVATION PENDING**.
+Status: **CURRENT AUTHORITY / V1 SOURCE COMPLETE / CONTROLLED-SHADOW VALIDATED / NATURAL LIQ INTAKE＋CAPTURE PROVEN / LIVE AI ACTIVATION PENDING / PROFILE＋POSITION V2 SOURCE VALIDATED**.
 This document supersedes every unlabelled legacy M0 and Session 0–5 planning
 statement for active Project A.
 
@@ -12,6 +11,9 @@ controlled delivery sequence is
 [`IMPLEMENTATION_PLAN_V1_1.md`](IMPLEMENTATION_PLAN_V1_1.md). The final
 implementation and deployment evidence is recorded in
 [`RELEASE_EVIDENCE_2026_07_30.md`](RELEASE_EVIDENCE_2026_07_30.md).
+The additive Swing/multi-profile decisions approved on 2026-08-03 are recorded
+in [`OWNER_DECISIONS_2026_08_03.md`](OWNER_DECISIONS_2026_08_03.md). They do not
+reinterpret or activate historical XAU evidence.
 
 ## Product and authority
 
@@ -132,12 +134,54 @@ mutation, capture plan `project_a.capture_plan/1.7`, registry
 `5a6ce527293aed4e8a7f258df97260c2ce059d46feabc5c570e327f63467e87d`.
 The manifest is stored under
 `storage/project_a_mcp_evidence/preflight/preflight_5a6ce527293aed4e8a7f258df97260c2ce059d46feabc5c570e327f63467e87d.json`.
-The only remaining activation gate is owner-supplied OpenAI API credentials
-and explicit billing confirmation. Once present, the already captured natural
-Case can receive its Sol Baseline; a later material E1, external
-Telegram/Notion delivery, and 24-hour outcome lifecycle must then be observed
-and appended as operating evidence. This is an activation check, not unfinished
-V1 source work.
+For the automated provider path, the remaining activation gate is an
+owner-supplied provider credential and explicit billing confirmation. It is not
+a blocker for the isolated `MANUAL_CODEX_SIMULATION` acceptance paths. Once an
+automated provider is separately enabled, the already captured natural Case can
+receive its Sol Baseline; a later material E1, external Telegram/Notion
+delivery, and the applicable profile outcome lifecycle must be observed and
+appended as operating evidence. This is an activation check, not permission to
+reinterpret a simulation as provider or natural-market evidence.
+
+## Additive profile and Position V2 boundary
+
+`project_a.market_profile/1` defines the only supported timeframe vocabulary:
+`W,D,4H,1H,15m,5m,1m,5s`. Each profile declares its required, optional,
+context, and entry timeframes; no Case silently requires all eight. The
+existing enabled XAU profile remains `INTRADAY_COMPAT_V1` and retains its
+historical 1R/24h behavior. Swing/Position profiles use the additive
+`project_a_position_v2_*` ledger and require null target/expiry. They may close
+only on recorded STOP, Jones, labelled Codex simulation, or ratified
+invalidation evidence.
+
+The initial `spy_amex_shadow_swing_v1` profile is disabled. Its 1H LIQ alert can
+be accepted only by the OS-temporary, profile-ID/SHA-pinned shadow ledger; it
+has hard-coded zero Case, research, capture, provider, writer, and order
+eligibility. A disabled Position profile can create a candidate only in an OS
+temporary database with `CODEX_SIMULATION` origin. This proves contract
+isolation, not live multi-symbol or Swing readiness.
+
+The provider-free Renko acceptance and disabled SPY Swing acceptance both use
+OS-temporary databases, produce no external output, and retain the explicit
+`MANUAL_CODEX_SIMULATION` label. A natural post-LIQ Renko V3 E1 remains required
+for natural-market acceptance.
+
+## Screenshot visual freshness boundary
+
+Capture source now records numeric and visual freshness separately. Structured
+numeric reads remain `FRESH` only under their existing confirmed-bar checks.
+Screenshot capture records pre/post read-only runtime target-state observations,
+but absent a browser-provided render token its pixels are `UNVERIFIED`, not `FRESH`; the
+overall evidence state is consequently `MIXED`. A stale post-render state fails
+closed. Historical captures without the additive attestation fields remain
+readable but are displayed as visual `UNVERIFIED`; no historical record is
+rewritten. This is a source/tested contract change, not evidence that a live
+runtime has been restarted or redeployed.
+
+The 2026-08-03 complete regression is `962 passed, 1 skipped`. Focused
+cross-module acceptance is `190 passed`. Both Project A simulation CLIs were
+also executed directly and returned their labelled, zero-external-side-effect
+invariants. See [`RELEASE_EVIDENCE_2026_08_03.md`](RELEASE_EVIDENCE_2026_08_03.md).
 
 ## Hypothetical 1R outcome service
 

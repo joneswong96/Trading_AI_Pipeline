@@ -174,12 +174,11 @@ class CaseConsole:
                 "source": "DETERMINISTIC_BASELINE_GATE_NO_PROVIDER",
             }
         manifest = json.loads(capture["manifest_json"])
-        quality = "FRESH" if (
-            manifest.get("status") == "COMPLETED"
-            and manifest.get("evidence_freshness") == "FRESH"
-            and manifest.get("structured_reads_complete") is True
-            and manifest.get("screenshots_complete") is True
-        ) else "INCOMPLETE"
+        numeric = manifest.get("numeric_evidence_freshness", manifest.get("evidence_freshness"))
+        visual = manifest.get("visual_evidence_freshness", "UNVERIFIED")
+        quality = "MIXED" if (manifest.get("status") == "COMPLETED" and numeric == "FRESH"
+                               and visual == "UNVERIFIED" and manifest.get("structured_reads_complete") is True
+                               and manifest.get("screenshots_complete") is True) else "INCOMPLETE"
         return {
             "status": job["status"],
             "analysis_id": job["analysis_id"],
@@ -189,6 +188,8 @@ class CaseConsole:
             "captured_at": capture["completed_at"],
             "capture_plan_version": manifest.get("capture_plan_version"),
             "evidence_quality": quality,
+            "numeric_evidence_freshness": numeric,
+            "visual_evidence_freshness": visual,
             "grade": "B", "entry_gate": "E1_REQUIRED", "entry_decision": "WAIT",
             "source": "DETERMINISTIC_BASELINE_GATE_NO_PROVIDER",
         }

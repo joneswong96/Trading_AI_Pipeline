@@ -29,6 +29,7 @@ from project_a.durable_outputs import (
 from .capability import degraded_evidence_gate, evidence_capabilities
 from .case_schema import ensure_case_schema
 from .outcomes import OutcomeStore, create_candidate, ensure_outcome_schema
+from .position_store import PositionStore, ensure_position_schema
 from .schema import ensure_routing_ledger_schema, ensure_runtime_attestation_schema, ensure_schema
 from .story_memory import build_story_memory
 
@@ -737,11 +738,18 @@ class CapturedEvidence:
     def validate(self) -> None:
         required = {
             "status": "COMPLETED", "symbol": "XAUUSD", "feed": "ICMARKETS",
-            "evidence_freshness": "FRESH", "structured_reads_complete": True,
+            "structured_reads_complete": True,
             "screenshots_complete": True, "capture_method": "MCP",
         }
         if any(self.manifest.get(key) != value for key, value in required.items()):
             raise ValueError("capture manifest is incomplete or outside approved authority")
+        freshness = self.manifest.get("evidence_freshness")
+        # Historical MIXED manifests predate the split; retain them as numeric
+        # FRESH / visual UNVERIFIED rather than manufacturing visual freshness.
+        numeric = self.manifest.get("numeric_evidence_freshness", "FRESH" if freshness in {"FRESH", "MIXED"} else None)
+        visual = self.manifest.get("visual_evidence_freshness", "UNVERIFIED")
+        if freshness not in {"FRESH", "MIXED"} or numeric != "FRESH" or visual not in {"UNVERIFIED", "ATTESTED"}:
+            raise ValueError("capture freshness contract is invalid")
         for key in ("job_id", "stage", "capture_scope", "source_event_id", "captured_at"):
             if not isinstance(self.manifest.get(key), str) or not self.manifest[key]:
                 raise ValueError(f"capture manifest {key} binding is required")
@@ -1051,9 +1059,11 @@ def _validate_capture_results(evidence: CapturedEvidence, capture_request: dict,
         raise ValueError("screenshot result IDs do not match returned image evidence")
     for request_id, result in screenshot_result_by_id.items():
         request = screenshot_by_id[request_id]
-        if set(result) != {
-            "request_id", "status", "source", "observed_at", "target_binding_verified"
-        }:
+        legacy_fields = {"request_id", "status", "source", "observed_at", "target_binding_verified"}
+        attested_fields = {"request_id", "status", "source", "captured_at", "pre_render_observed_at",
+                           "pre_render_last_bar_at", "post_render_observed_at", "post_render_last_bar_at",
+                           "visual_evidence_freshness", "target_binding_verified"}
+        if set(result) != legacy_fields and set(result) != attested_fields:
             raise ValueError(f"screenshot {request_id} result fields are not exact")
         if (
             result.get("status") != "COMPLETED"
@@ -1061,10 +1071,16 @@ def _validate_capture_results(evidence: CapturedEvidence, capture_request: dict,
             or not verified_source(request.get("source"), result.get("source"))
         ):
             raise ValueError(f"screenshot {request_id} source binding is unverified")
-        observed_at = _parse_capture_time(result.get("observed_at"), f"{request_id}.observed_at")
-        observed_age = captured_at - observed_at
-        if not timedelta(seconds=-5) <= observed_age <= timedelta(minutes=5):
+        if set(result) == legacy_fields:
+            # Old immutable captures do not gain a false visual-freshness claim.
+            continue
+        if result.get("visual_evidence_freshness") == "STALE":
             raise ValueError(f"screenshot {request_id} is stale")
+        for field in ("captured_at", "pre_render_observed_at", "pre_render_last_bar_at",
+                      "post_render_observed_at", "post_render_last_bar_at"):
+            _parse_capture_time(result.get(field), f"{request_id}.{field}")
+        if _parse_capture_time(result["post_render_observed_at"], "post") < _parse_capture_time(result["pre_render_observed_at"], "pre"):
+            raise ValueError(f"screenshot {request_id} render attestation is non-monotonic")
 
 
 class AnalysisStore:
@@ -1079,10 +1095,12 @@ class AnalysisStore:
             ensure_routing_ledger_schema(conn)
             ensure_case_schema(conn, applied)
             ensure_outcome_schema(conn)
+            ensure_position_schema(conn)
             ensure_durable_output_schema(conn)
         finally:
             conn.close()
         self.outcomes = OutcomeStore(self.database)
+        self.positions = PositionStore(self.database)
 
     def pending_capture_jobs(self, *, at: datetime | None = None) -> tuple[dict[str, Any], ...]:
         at_text = utc_z(at or datetime.now(timezone.utc))

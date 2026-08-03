@@ -1191,8 +1191,8 @@ def test_invalid_mcp_image_does_not_poison_corrected_retry(tmp_path):
         **{
             key: good.manifest[key] for key in (
                 "status", "job_id", "stage", "capture_scope", "source_event_id", "symbol",
-                "feed", "evidence_freshness", "structured_reads_complete",
-                "screenshots_complete", "capture_request_sha256", "captured_at",
+                    "feed", "evidence_freshness", "structured_reads_complete",
+                    "screenshots_complete", "capture_request_sha256", "captured_at",
             )
         },
         "request_id": pending["job_id"],

@@ -118,6 +118,11 @@ class ScreenshotArtifact(StrictModel):
     captured_at: str
     role: str
     target_id: str
+    pre_render_observed_at: str | None = None
+    pre_render_last_bar_at: str | None = None
+    post_render_observed_at: str | None = None
+    post_render_last_bar_at: str | None = None
+    visual_evidence_freshness: Literal["UNVERIFIED", "STALE"] = "UNVERIFIED"
 
 
 class ConstituentStatus(StrictModel):
@@ -145,7 +150,10 @@ class CaptureToolResult(StrictModel):
     symbol: Literal["XAUUSD"]
     feed: Literal["ICMARKETS"]
     cdp_endpoint: Literal["http://127.0.0.1:9333"]
-    evidence_freshness: Literal["FRESH"]
+    # Overall freshness may not claim FRESH when pixels lack a render-token.
+    evidence_freshness: Literal["MIXED", "STALE"]
+    numeric_evidence_freshness: Literal["FRESH", "STALE"]
+    visual_evidence_freshness: Literal["UNVERIFIED", "STALE"]
     structured_reads_complete: Literal[True]
     screenshots_complete: Literal[True]
     capture_request_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")

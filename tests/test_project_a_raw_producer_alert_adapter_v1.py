@@ -15,6 +15,8 @@ from ingest.project_a.raw_producer_adapter import (
     ProjectARawProducerAdapter,
     detect_raw_producer,
 )
+from project_a.market_profiles import AMEX_SPY_SHADOW_SWING_V1
+from ingest.project_a.shadow_alert_identity_v2 import ShadowAlertIdentityError, ShadowAlertIdentityV2Store
 
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "project_a" / "section2_producer_events_v1.json"
@@ -476,6 +478,66 @@ def test_wrong_liq_source_authority_is_rejected(tmp_path, change):
     assert result.http_status == 422
     assert result.error_code == "SOURCE_AUTHORITY_MISMATCH"
     assert result.research_wake is False
+
+
+def test_disabled_spy_swing_liq_is_profile_pinned_temp_shadow_only(tmp_path):
+    path = tmp_path / "spy-shadow.db"
+    event = deepcopy(_events()[1])
+    event.update({
+        "event_id": "spy-shadow-liq-touch-1",
+        "symbol": "SPY",
+        "feed": "AMEX",
+        "anchor_timeframe": "1H",
+        "market_profile_id": AMEX_SPY_SHADOW_SWING_V1.profile_id,
+        "market_profile_sha256": AMEX_SPY_SHADOW_SWING_V1.canonical_sha256,
+    })
+    first = _adapter(path).receive(_raw(event))
+    second = _adapter(path).receive(_raw(event, pretty=True))
+    assert first.accepted and not first.deduped and not first.research_wake
+    assert first.telemetry_status == "DISABLED_PROFILE_SHADOW_RECORDED"
+    assert second.accepted and second.deduped and not second.research_wake
+    row = _rows(path, "project_a_shadow_alert_identity_v2_events")[0]
+    assert row["profile_id"] == AMEX_SPY_SHADOW_SWING_V1.profile_id
+    assert row["profile_sha256"] == AMEX_SPY_SHADOW_SWING_V1.canonical_sha256
+    assert tuple(row[key] for key in (
+        "disposition", "case_eligible", "research_eligible", "provider_eligible",
+        "writer_eligible", "order_eligible",
+    )) == ("DISABLED_SHADOW", 0, 0, 0, 0, 0)
+    assert _rows(path, "project_a_liq_research_requests") == []
+    assert _rows(path, "project_a_producer_events") == []
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ({"market_profile_id": "unapproved"}, "DISABLED_PROFILE_REQUIRED"),
+        ({"market_profile_sha256": "0" * 64}, "PROFILE_VERSION_MISMATCH"),
+        ({"anchor_timeframe": "4H"}, "PROFILE_TRIGGER_MISMATCH"),
+    ],
+)
+def test_disabled_spy_shadow_refuses_unpinned_or_wrong_trigger_identity(tmp_path, change, code):
+    event = deepcopy(_events()[1])
+    event.update({
+        "event_id": "spy-shadow-invalid-" + code,
+        "symbol": "SPY", "feed": "AMEX", "anchor_timeframe": "1H",
+        "market_profile_id": AMEX_SPY_SHADOW_SWING_V1.profile_id,
+        "market_profile_sha256": AMEX_SPY_SHADOW_SWING_V1.canonical_sha256,
+        **change,
+    })
+    path = tmp_path / f"{code}.db"
+    result = _adapter(path).receive(_raw(event))
+    assert result.http_status == 422 and result.error_code == code
+    with sqlite3.connect(path) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' "
+            "AND name='project_a_shadow_alert_identity_v2_events'"
+        ).fetchone()[0] == 0
+
+
+def test_shadow_identity_ledger_refuses_non_temporary_database(tmp_path):
+    non_temporary = Path.cwd() / "storage" / "must-not-create-shadow.db"
+    with pytest.raises(ShadowAlertIdentityError, match="SHADOW_PROFILE_TEMP_DB_REQUIRED"):
+        ShadowAlertIdentityV2Store(non_temporary)
 
 
 @pytest.mark.parametrize(

@@ -34,6 +34,11 @@ from project_a_analysis.store import enqueue_analysis_trigger
 
 from .config import ProjectAConfig
 from .database import ProjectADatabase
+from .shadow_alert_identity_v2 import (
+    ShadowAlertIdentityError,
+    ShadowAlertIdentityV2Store,
+    is_shadow_profile_candidate,
+)
 
 
 Clock = Callable[[], datetime]
@@ -741,7 +746,39 @@ class ProjectARawProducerAdapter:
             )
         try:
             event = parse_numeric_event(raw)
+            # Non-XAU profile alerts never enter the legacy numeric-state/Case
+            # route.  The additive V2 ledger is deliberately temporary-only and
+            # all of its eligibility fields are hard-coded false.
+            if is_shadow_profile_candidate(event):
+                # The canonical numeric event intentionally excludes adapter
+                # contract extensions, so read these two claims only after the
+                # strict parser and duplicate-key gate have both succeeded.
+                profile_claim = json.loads(raw.decode("utf-8", "strict"))
+                deduped = ShadowAlertIdentityV2Store(self.config.database_path).record(
+                    event, profile_claim=profile_claim, recorded_at=observed_at,
+                )
+                return RawProducerResult(
+                    200, True, deduped, detected.producer, detected.event,
+                    "DISABLED_PROFILE_SHADOW_RECORDED", "UNCHANGED",
+                )
             self._validate_source_authority(event)
+        except ShadowAlertIdentityError as exc:
+            # Do not create a receipt, migration, or any V2 object outside an
+            # explicit OS-temporary test database.
+            if exc.code == "SHADOW_PROFILE_TEMP_DB_REQUIRED":
+                return RawProducerResult(
+                    422, False, False, detected.producer, detected.event,
+                    "REJECTED", "UNCHANGED", exc.code,
+                )
+            self.store.record_rejection(
+                ingest_id=ingest_id, raw=raw, received_at=received_at,
+                detection=detected, error_code=exc.code,
+                detail=f"{exc.code}:{exc.field}",
+            )
+            return RawProducerResult(
+                422, False, False, detected.producer, detected.event,
+                "REJECTED", "UNCHANGED", exc.code,
+            )
         except NumericStateError as exc:
             self.store.record_rejection(
                 ingest_id=ingest_id, raw=raw, received_at=received_at,

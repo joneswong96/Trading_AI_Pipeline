@@ -1,0 +1,4 @@
+interface:
+  display_name: "TradingView Screenshot Evidence"
+  short_description: "Validate visual chart context without numeric authority"
+  default_prompt: "Use $tradingview-screenshot-evidence to assess TradingView screenshot evidence without replacing numeric MCP facts."

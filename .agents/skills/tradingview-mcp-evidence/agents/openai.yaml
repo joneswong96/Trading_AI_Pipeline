@@ -1,0 +1,4 @@
+interface:
+  display_name: "TradingView MCP Evidence"
+  short_description: "Validate read-only numeric market evidence"
+  default_prompt: "Use $tradingview-mcp-evidence to validate a read-only TradingView numeric evidence bundle."
